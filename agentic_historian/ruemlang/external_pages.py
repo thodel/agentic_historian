@@ -58,14 +58,42 @@ LINES_SCHEMA = {
 
 # ── which pages ──────────────────────────────────────────────────────────────
 
+#: The rule the random pages are drawn by, recorded in ``sample.json``.
+RANDOM_RULE = "machine-only"
+
+
+def machine_only(versions: list[dict]) -> bool:
+    """No version with text on the page was saved by a person.
+
+    A recognition run — Transkribus' HTR, PyLaia, this project's own posts —
+    leaves its ``toolName`` on the version; a person's save in Transkribus does
+    not. The first rule here was "only one version with text", and it took the
+    544 pages of A V 1447 that this project's kraken model re-read in October
+    (a second machine version) for edited ones: 51 pages were left to draw
+    from, the odd ones the re-read had skipped (30.11.2026).
+    """
+    return all(MACHINE_TOOL.search(v.get("toolName") or "")
+               for v in versions if v.get("transcribed_lines"))
+
+
+#: The tool names a recognition run leaves on a version (as the surveys of
+#: 2313234 list them: "TrHtr recognition 2.41.0 …", "PyLaia decoding …",
+#: "agentic_historian ruemlang", "agentic_historian external"). A name not
+#: matched here counts as a person's: a page is left out rather than written
+#: over when it is not certain that only machines touched it.
+MACHINE_TOOL = re.compile(r"^(TrHtr|PyLaia|HTR|agentic_historian)\b|recognition|decoding",
+                          re.IGNORECASE)
+
+
 def choose_sample(pages, history: dict[int, list[dict]], *, eval_n: int, random_n: int,
                   seed: int, first_text_version: Callable) -> dict:
     """``{"eval": [...], "random": [...], "eval_pool": n, "random_pool": n}``.
 
     Eval: DONE/FINAL pages with an earlier machine version to send (the prompt
-    never carries the corrected text). Random: not corrected, not edited after
-    their recognition, with lines to write into. Seeded and sorted, so a rerun
-    draws the same pages.
+    never carries the corrected text). Random: not corrected, no version with
+    text saved by a person (:func:`machine_only`), with lines to write into —
+    the newest machine reading goes into the prompt. Seeded and sorted, so a
+    rerun draws the same pages.
     """
     eval_pool, random_pool = [], []
     for p in pages:
@@ -74,13 +102,30 @@ def choose_sample(pages, history: dict[int, list[dict]], *, eval_n: int, random_
         if status in CORRECTED:
             if first_text_version(versions) is not None:
                 eval_pool.append(p.page_nr)
-        elif first_text_version(versions) is None and (p.nr_lines or 0) > 0:
+        elif machine_only(versions) and (p.nr_lines or 0) > 0:
             random_pool.append(p.page_nr)
     rnd = random.Random(seed)
     ev = sorted(rnd.sample(eval_pool, min(eval_n, len(eval_pool))))
-    rd = sorted(rnd.sample(random_pool, min(random_n, len(random_pool))))
-    return {"eval": ev, "random": rd, "eval_pool": len(eval_pool),
-            "random_pool": len(random_pool), "seed": seed}
+    order = rnd.sample(random_pool, len(random_pool))      # the whole pool, in draw order
+    return {"eval": ev, "random": sorted(order[:random_n]), "eval_pool": len(eval_pool),
+            "random_pool": len(random_pool), "seed": seed, "rule": RANDOM_RULE,
+            "random_order": order}
+
+
+def redraw_random(old: dict, fresh: dict, already_read: set[int], random_n: int) -> dict:
+    """A ``sample.json`` drawn by the first rule, brought to :data:`RANDOM_RULE`.
+
+    The measured pages stay as they were. Random pages already read stay too —
+    a reading paid for is not thrown away — and the rest is filled up to
+    ``random_n`` in the new rule's draw order (``fresh["random_order"]``).
+    """
+    if old.get("rule") == RANDOM_RULE:
+        return old
+    kept = sorted(already_read & set(old.get("random", [])))
+    more = [nr for nr in fresh.get("random_order", fresh["random"]) if nr not in kept]
+    return {**old, "random": sorted(kept + more[:max(0, random_n - len(kept))]),
+            "random_pool": fresh["random_pool"], "rule": RANDOM_RULE,
+            "kept_from_first_rule": kept}
 
 
 # ── the prompt ───────────────────────────────────────────────────────────────
@@ -235,7 +280,8 @@ def format_report(doc: dict, sample: dict, rows: list[dict], spend: Spend, uploa
              "", f"- Model `{doc.get('model')}`, prompt `{doc.get('prompt')}`, reasoning "
              f"`{doc.get('reasoning') or 'default'}`",
              f"- Sample (seed {sample['seed']}): {len(sample['eval'])} of {sample['eval_pool']} "
-             f"corrected pages, {len(sample['random'])} of {sample['random_pool']} untouched pages",
+             f"corrected pages, {len(sample['random'])} of {sample['random_pool']} untouched pages"
+             f" (rule: {sample.get('rule', 'single-text-version')})",
              f"- Spend: {spend.line()}", "",
              "## Against the corrected text (DONE/FINAL)", "",
              "| | the model | the recognition it was given |", "|---|---:|---:|",
@@ -303,13 +349,18 @@ def run(args) -> int:
                          "the prints and the validation sets are not read here")
     history = tp.transcript_history(ts, colid, docid)
     sample_path = root / "sample.json"
+    fresh = choose_sample(pages, history, eval_n=args.eval_pages, random_n=args.random_pages,
+                          seed=args.seed, first_text_version=tp.first_text_version)
+    fresh.update({"doc": docid, "title": title})
     if sample_path.exists():
-        sample = json.loads(sample_path.read_text(encoding="utf-8"))
+        old = json.loads(sample_path.read_text(encoding="utf-8"))
+        read = {nr for nr in old.get("random", [])
+                if (_page_dir(root, docid, nr) / "reading.json").exists()}
+        sample = redraw_random(old, fresh, read, args.random_pages)
     else:
-        sample = choose_sample(pages, history, eval_n=args.eval_pages, random_n=args.random_pages,
-                               seed=args.seed, first_text_version=tp.first_text_version)
-        sample.update({"doc": docid, "title": title})
-        _save(sample_path, sample)
+        sample = fresh
+    sample.pop("random_order", None)
+    _save(sample_path, sample)
     print(f"doc {docid} {title!r}: eval {len(sample['eval'])} of {sample['eval_pool']}, "
           f"random {len(sample['random'])} of {sample['random_pool']} (seed {sample['seed']})")
 
@@ -364,13 +415,31 @@ def run(args) -> int:
         except Exception as exc:                        # noqa: BLE001 — recorded, not fatal
             return {"page": nr, "kind": kind, "problem": f"{type(exc).__name__}: {exc}"[:200]}
         lines, problem = parse_lines_answer(a["content"], len(machine))
+        retried = False
+        if lines is not None and problem and len(lines) != len(machine):
+            # One more ask with the count it missed: on 30.11.2026 three of 36
+            # scored pages came back a line short or long, and such a page
+            # cannot be written into its lines.
+            again = prompt + (f"\n\nYour previous answer had {len(lines)} lines. The page "
+                              f"has exactly {len(machine)} numbered lines; answer again with "
+                              f"exactly {len(machine)} strings.")
+            try:
+                b = read_page(client, model, send, again, max_tokens=args.max_tokens,
+                              reasoning=reasoning)
+                a = {**b, "prompt_tokens": a["prompt_tokens"] + b["prompt_tokens"],
+                     "completion_tokens": a["completion_tokens"] + b["completion_tokens"],
+                     "timing_ms": a["timing_ms"] + b["timing_ms"]}
+                lines, problem = parse_lines_answer(b["content"], len(machine))
+                retried = True
+            except Exception as exc:                    # noqa: BLE001 — keep the first answer
+                logger.warning(f"[external] p{nr}: the second ask failed: {exc}")
         if a["finish_reason"] not in ("stop", ""):
             problem = problem or f"finish {a['finish_reason']}"
         spend.add(a["prompt_tokens"], a["completion_tokens"])
         usd = spend.cost(a["prompt_tokens"], a["completion_tokens"])
         _save(d / "reading.json", {**a, "model": model, "prompt": prompt_name, "digest": digest,
                                  "reasoning": reasoning, "lines": lines, "problem": problem,
-                                 "n_lines": len(machine), "usd": usd,
+                                 "n_lines": len(machine), "usd": usd, "retried": retried,
                                  "machine_ts": json.loads((d / "machine.json").read_text())
                                  .get("tsId")})
         logger.info(f"[external] p{nr} {kind}: {a['prompt_tokens']}+{a['completion_tokens']} "
