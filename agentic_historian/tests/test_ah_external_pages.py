@@ -152,14 +152,14 @@ class _Client:
     """The chat API: answers every page with two lines; counts the calls."""
 
     def __init__(self, answer='{"lines": ["Item die von", "Bern / sind"]}'):
-        self.calls, self.answer = 0, answer
+        self.calls, self.answer, self.answers = 0, answer, []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **body):
         self.calls += 1
         assert "1: " in body["messages"][0]["content"][0]["text"], "the recognition is in the prompt"
         assert "korrigiert" not in body["messages"][0]["content"][0]["text"]
-        msg = SimpleNamespace(content=self.answer)
+        msg = SimpleNamespace(content=self.answers.pop(0) if self.answers else self.answer)
         return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")],
                                usage=SimpleNamespace(prompt_tokens=3000, completion_tokens=500))
 
@@ -275,11 +275,35 @@ def test_a_second_machine_reading_is_no_edit():
         assert not ep.MACHINE_TOOL.search(name), "unknown counts as a person"
 
 
-def test_an_old_sample_gets_new_random_pages_unless_some_were_read():
-    old = {"eval": [12, 30], "random": [148, 149], "random_pool": 51, "seed": 1528}
-    fresh = {"eval": [5], "random": [200, 300], "random_pool": 560}
-    new = ep.redraw_random(old, fresh, set())
-    assert new["eval"] == [12, 30] and new["random"] == [200, 300] and new["rule"] == ep.RANDOM_RULE
-    kept = ep.redraw_random(old, fresh, {149})
-    assert kept["random"] == [148, 149] and "kept" in kept["rule"]
-    assert ep.redraw_random(new, {"random": [1]}, set()) == new
+def test_an_old_sample_is_filled_up_by_the_new_rule_keeping_what_was_read():
+    """Schöni, 30.11.2026: the first rule found 5 random pages and all 5 were read."""
+    old = {"eval": [8], "random": [17, 19, 24, 25, 331], "random_pool": 5, "seed": 1528}
+    fresh = {"eval": [8], "random": [9, 10], "random_pool": 51,
+             "random_order": [10, 9, 17, 40, 41, 42, 43]}
+    new = ep.redraw_random(old, fresh, {17, 19, 24, 25, 331}, random_n=8)
+    assert new["eval"] == [8] and new["rule"] == ep.RANDOM_RULE
+    assert new["random"] == [9, 10, 17, 19, 24, 25, 40, 331], "the five read, then the draw order"
+    assert new["kept_from_first_rule"] == [17, 19, 24, 25, 331] and new["random_pool"] == 51
+    unread = ep.redraw_random(old, fresh, set(), random_n=3)
+    assert unread["random"] == [9, 10, 17]
+    assert ep.redraw_random(new, fresh, set(), random_n=40) == new
+
+
+def test_more_random_pages_keep_the_first_ones():
+    """The draw order is a prefix: asking for 40 after 5 adds pages, never swaps them."""
+    pages = [_page(i) for i in range(100)]
+    hist = {i: _hist(("IN_PROGRESS", 20)) for i in range(100)}
+    five = ep.choose_sample(pages, hist, eval_n=0, random_n=5, seed=1528,
+                            first_text_version=tp.first_text_version)
+    forty = ep.choose_sample(pages, hist, eval_n=0, random_n=40, seed=1528,
+                             first_text_version=tp.first_text_version)
+    assert set(five["random"]) <= set(forty["random"])
+
+
+def test_a_wrong_line_count_is_asked_again_once(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    client.answers = ['{"lines": ["eine"]}']               # page 1 first answer: one line short
+    ep.run(_args(tmp_path))
+    rec = json.loads((tmp_path / "run" / "doc7_p0001" / "reading.json").read_text())
+    assert rec["retried"] and rec["problem"] == "" and rec["prompt_tokens"] == 6000
+    assert client.calls == 4, "three pages, one asked twice"

@@ -106,24 +106,26 @@ def choose_sample(pages, history: dict[int, list[dict]], *, eval_n: int, random_
             random_pool.append(p.page_nr)
     rnd = random.Random(seed)
     ev = sorted(rnd.sample(eval_pool, min(eval_n, len(eval_pool))))
-    rd = sorted(rnd.sample(random_pool, min(random_n, len(random_pool))))
-    return {"eval": ev, "random": rd, "eval_pool": len(eval_pool),
-            "random_pool": len(random_pool), "seed": seed, "rule": RANDOM_RULE}
+    order = rnd.sample(random_pool, len(random_pool))      # the whole pool, in draw order
+    return {"eval": ev, "random": sorted(order[:random_n]), "eval_pool": len(eval_pool),
+            "random_pool": len(random_pool), "seed": seed, "rule": RANDOM_RULE,
+            "random_order": order}
 
 
-def redraw_random(old: dict, fresh: dict, already_read: set[int]) -> dict:
+def redraw_random(old: dict, fresh: dict, already_read: set[int], random_n: int) -> dict:
     """A ``sample.json`` drawn by the first rule, brought to :data:`RANDOM_RULE`.
 
-    The measured pages stay as they were. The random pages are redrawn — unless
-    one of them has been read already: then the sample is kept as it is and says
-    so, because a reading paid for is not thrown away for a better draw.
+    The measured pages stay as they were. Random pages already read stay too —
+    a reading paid for is not thrown away — and the rest is filled up to
+    ``random_n`` in the new rule's draw order (``fresh["random_order"]``).
     """
     if old.get("rule") == RANDOM_RULE:
         return old
-    if already_read & set(old.get("random", [])):
-        return {**old, "rule": "single-text-version (kept: random pages already read)"}
-    return {**old, "random": fresh["random"], "random_pool": fresh["random_pool"],
-            "rule": RANDOM_RULE}
+    kept = sorted(already_read & set(old.get("random", [])))
+    more = [nr for nr in fresh.get("random_order", fresh["random"]) if nr not in kept]
+    return {**old, "random": sorted(kept + more[:max(0, random_n - len(kept))]),
+            "random_pool": fresh["random_pool"], "rule": RANDOM_RULE,
+            "kept_from_first_rule": kept}
 
 
 # ── the prompt ───────────────────────────────────────────────────────────────
@@ -354,9 +356,10 @@ def run(args) -> int:
         old = json.loads(sample_path.read_text(encoding="utf-8"))
         read = {nr for nr in old.get("random", [])
                 if (_page_dir(root, docid, nr) / "reading.json").exists()}
-        sample = redraw_random(old, fresh, read)
+        sample = redraw_random(old, fresh, read, args.random_pages)
     else:
         sample = fresh
+    sample.pop("random_order", None)
     _save(sample_path, sample)
     print(f"doc {docid} {title!r}: eval {len(sample['eval'])} of {sample['eval_pool']}, "
           f"random {len(sample['random'])} of {sample['random_pool']} (seed {sample['seed']})")
@@ -412,13 +415,31 @@ def run(args) -> int:
         except Exception as exc:                        # noqa: BLE001 — recorded, not fatal
             return {"page": nr, "kind": kind, "problem": f"{type(exc).__name__}: {exc}"[:200]}
         lines, problem = parse_lines_answer(a["content"], len(machine))
+        retried = False
+        if lines is not None and problem and len(lines) != len(machine):
+            # One more ask with the count it missed: on 30.11.2026 three of 36
+            # scored pages came back a line short or long, and such a page
+            # cannot be written into its lines.
+            again = prompt + (f"\n\nYour previous answer had {len(lines)} lines. The page "
+                              f"has exactly {len(machine)} numbered lines; answer again with "
+                              f"exactly {len(machine)} strings.")
+            try:
+                b = read_page(client, model, send, again, max_tokens=args.max_tokens,
+                              reasoning=reasoning)
+                a = {**b, "prompt_tokens": a["prompt_tokens"] + b["prompt_tokens"],
+                     "completion_tokens": a["completion_tokens"] + b["completion_tokens"],
+                     "timing_ms": a["timing_ms"] + b["timing_ms"]}
+                lines, problem = parse_lines_answer(b["content"], len(machine))
+                retried = True
+            except Exception as exc:                    # noqa: BLE001 — keep the first answer
+                logger.warning(f"[external] p{nr}: the second ask failed: {exc}")
         if a["finish_reason"] not in ("stop", ""):
             problem = problem or f"finish {a['finish_reason']}"
         spend.add(a["prompt_tokens"], a["completion_tokens"])
         usd = spend.cost(a["prompt_tokens"], a["completion_tokens"])
         _save(d / "reading.json", {**a, "model": model, "prompt": prompt_name, "digest": digest,
                                  "reasoning": reasoning, "lines": lines, "problem": problem,
-                                 "n_lines": len(machine), "usd": usd,
+                                 "n_lines": len(machine), "usd": usd, "retried": retried,
                                  "machine_ts": json.loads((d / "machine.json").read_text())
                                  .get("tsId")})
         logger.info(f"[external] p{nr} {kind}: {a['prompt_tokens']}+{a['completion_tokens']} "
