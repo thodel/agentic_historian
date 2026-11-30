@@ -1,0 +1,252 @@
+"""An external model reads sample pages of a Bern volume on their own lines.
+
+Offline: what is sampled, what the prompt carries, how an answer is taken or
+refused, what it costs, how it is scored, and the MCP argv for the step.
+"""
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+PKG = Path(__file__).resolve().parents[1]
+if str(PKG) not in sys.path:
+    sys.path.insert(0, str(PKG))
+
+from ruemlang import external_pages as ep  # noqa: E402
+from ruemlang import transkribus_pages as tp  # noqa: E402
+
+
+def _page(nr, status="IN_PROGRESS", lines=20):
+    return SimpleNamespace(page_nr=nr, status=status, nr_lines=lines)
+
+
+def _hist(*texts):
+    """Versions newest first; ``texts`` oldest first as (status, transcribed_lines)."""
+    return [{"tsId": i, "status": s, "transcribed_lines": n, "url": f"u{i}"}
+            for i, (s, n) in reversed(list(enumerate(texts)))]
+
+
+def test_the_sample_measures_corrected_pages_and_reads_untouched_ones():
+    pages = [_page(1, "DONE"), _page(2, "DONE"), _page(3), _page(4), _page(5), _page(6, lines=0),
+             _page(7, "FINAL")]
+    history = {
+        1: _hist(("IN_PROGRESS", 20), ("DONE", 20)),       # HTR, then corrected: eval
+        2: _hist(("DONE", 20)),                            # typed from scratch: nothing to send
+        3: _hist(("IN_PROGRESS", 20)),                     # untouched HTR: random
+        4: _hist(("IN_PROGRESS", 20), ("IN_PROGRESS", 20)),  # someone is editing it: never
+        5: _hist(),                                        # lines, no text yet: random
+        6: _hist(("IN_PROGRESS", 0)),                      # no lines to write into: never
+        7: _hist(("IN_PROGRESS", 20), ("FINAL", 20)),      # FINAL counts as corrected
+    }
+    s = ep.choose_sample(pages, history, eval_n=10, random_n=40, seed=1,
+                         first_text_version=tp.first_text_version)
+    assert s["eval"] == [1, 7] and s["random"] == [3, 5]
+    assert (s["eval_pool"], s["random_pool"]) == (2, 2)
+    many = [_page(i) for i in range(100)]
+    hist = {i: _hist(("IN_PROGRESS", 20)) for i in range(100)}
+    a = ep.choose_sample(many, hist, eval_n=10, random_n=40, seed=1528,
+                         first_text_version=tp.first_text_version)
+    b = ep.choose_sample(many, hist, eval_n=10, random_n=40, seed=1528,
+                         first_text_version=tp.first_text_version)
+    assert a == b and len(a["random"]) == 40 and a["random"] == sorted(a["random"])
+
+
+def test_the_prompt_numbers_the_recognition_and_keeps_the_json_braces():
+    from external_atr import load_prompt
+    tpl, _ = load_prompt(ep.DEFAULT_PROMPT)
+    p = ep.build_prompt(tpl, ["Item die von", "", "Bern  "])
+    assert "1: Item die von\n2: \n3: Bern" in p
+    assert "exactly 3 strings" in p and '{"lines": [...]}' in p
+    assert "{n_lines}" not in p and "{machine_lines}" not in p
+
+
+def test_an_answer_is_taken_only_with_one_reading_per_line():
+    assert ep.parse_lines_answer('{"lines": ["a", "b"]}', 2) == (["a", "b"], "")
+    assert ep.parse_lines_answer('```json\n{"lines": ["a", "b"]}\n```', 2) == (["a", "b"], "")
+    lines, problem = ep.parse_lines_answer('{"lines": ["a"]}', 2)
+    assert lines == ["a"] and problem == "1 line(s) for 2"
+    assert ep.parse_lines_answer("Item die von Bern", 1) == (None, "not JSON")
+    assert ep.parse_lines_answer('{"text": "x"}', 1)[1] == "no list of strings under 'lines'"
+
+
+def test_the_spend_is_priced_and_capped():
+    s = ep.Spend(usd_in=4.0, usd_out=20.0, max_usd=0.11)
+    assert s.cost(1_000_000, 0) == 4.0 and s.cost(0, 1_000_000) == 20.0
+    s.add(3000, 2000)                                   # 0.012 + 0.04
+    assert round(s.usd, 4) == 0.052 and round(s.per_page(), 4) == 0.052
+    assert s.room_for(s.per_page()) and not s.room_for(2 * s.per_page())
+    assert "1 page(s), 3,000 + 2,000 tokens, 0.052 USD" in s.line()
+
+
+def test_a_page_is_scored_against_the_corrected_text_beside_its_recognition():
+    gt = ["Item die von Bern / sind", "komen"]
+    row = ep.score_page(gt, ["Item dic von Bern sind", "kome"], ["Item die von Bern / sind", "komen"])
+    assert row["cer_model"] == 0.0 and row["cer_machine"] > 0
+    assert row["cer_machine_norm"] < row["cer_machine"], "the virgule is notation"
+    s = ep.summarise([{**row}, {"gt_chars": 10, "cer_model": 0.5, "cer_machine": 0.5,
+                                 "cer_model_norm": 0.5, "cer_machine_norm": 0.5}])
+    assert s["pages"] == 2 and 0 < s["cer_model"] < 0.5
+
+
+def test_the_report_says_what_was_measured_and_spent():
+    sample = {"eval": [12], "random": [300], "eval_pool": 130, "random_pool": 562, "seed": 1528}
+    rows = [{"page": 12, "kind": "eval", "lines": 2, "cer_model": 0.05, "cer_machine": 0.2,
+             "cer_model_norm": 0.03, "cer_machine_norm": 0.15, "gt_chars": 100,
+             "prompt_tokens": 3000, "completion_tokens": 900, "usd": 0.03},
+            {"page": 300, "kind": "random", "lines": 30, "prompt_tokens": 3100,
+             "completion_tokens": 1000, "usd": 0.032}]
+    spend = ep.Spend()
+    spend.add(6100, 1900)
+    md = ep.format_report({"title": "A_V_1447", "model": "gemini-4-carbon", "prompt": "p@x",
+                           "reasoning": "low"}, sample, rows, spend, {300: "posted"})
+    assert "1 of 130 corrected pages, 1 of 562 untouched pages" in md
+    assert "| CER | 5.0 % | 20.0 % |" in md and "| 300 | random | 30 |" in md and "posted" in md
+
+
+def test_the_mcp_step_external_builds_its_argv():
+    from mcp_atr import transkribus as mt
+
+    argv = mt.pipeline_argv("external", "bern-carbon-1447", doc="13922579",
+                            external_model="gemini-4-carbon", external_reasoning="low", limit=2)
+    assert argv[2] == "external" and "--doc" in argv and "13922579" in argv
+    assert argv[argv.index("--external-model") + 1] == "gemini-4-carbon"
+    assert argv[argv.index("--limit") + 1] == "2" and "--upload" not in argv
+    assert "--upload" in mt.pipeline_argv("external", "r", doc="1", external_model="m", upload=True)
+    with pytest.raises(mt.JobError, match="external_model"):
+        mt.pipeline_argv("external", "r", doc="1", external_model="a,b")
+    with pytest.raises(mt.JobError):
+        mt.pipeline_argv("external", "r", doc="1")
+
+
+def test_the_cli_knows_the_step():
+    from ruemlang import pipeline
+
+    args = pipeline.build_parser().parse_args(
+        ["external", "--out", "x", "--collection", "2313234", "--doc", "13922579",
+         "--external-model", "gemini-4-carbon"])
+    assert (args.eval_pages, args.random_pages, args.seed, args.max_usd) == (10, 40, 1528, 5.0)
+    assert args.title_prefix == "A_V_14" and not args.upload and args.func is ep.run
+
+
+# ── the whole step, offline ─────────────────────────────────────────────────
+
+XML = """<?xml version="1.0" encoding="UTF-8"?>
+<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15"><Page imageFilename="x.jpg" imageWidth="100" imageHeight="100"><TextRegion id="r1"><Coords points="0,0 100,0 100,100 0,100"/>
+<TextLine id="l1"><Coords points="0,0 100,0 100,10 0,10"/><TextEquiv><Unicode>{a}</Unicode></TextEquiv></TextLine>
+<TextLine id="l2"><Coords points="0,20 100,20 100,30 0,30"/><TextEquiv><Unicode>{b}</Unicode></TextEquiv></TextLine>
+</TextRegion></Page></PcGts>"""
+
+
+class _Resp:
+    def __init__(self, text):
+        self.status_code, self.text = 200, text
+
+
+class _Client:
+    """The chat API: answers every page with two lines; counts the calls."""
+
+    def __init__(self, answer='{"lines": ["Item die von", "Bern / sind"]}'):
+        self.calls, self.answer = 0, answer
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **body):
+        self.calls += 1
+        assert "1: " in body["messages"][0]["content"][0]["text"], "the recognition is in the prompt"
+        assert "korrigiert" not in body["messages"][0]["content"][0]["text"]
+        msg = SimpleNamespace(content=self.answer)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                               usage=SimpleNamespace(prompt_tokens=3000, completion_tokens=500))
+
+
+def _fake_world(monkeypatch, tmp_path, *, title="A_V_1447_Bd_76_Schlussredaktion"):
+    import external_atr
+    from ruemlang import pipeline as pl
+
+    pages = [SimpleNamespace(page_nr=n, status=s, nr_lines=2, doc_title=title, image_url=f"img{n}",
+                             xml_url=f"cur{n}", docid=7, key=f"doc7_p{n:04d}")
+             for n, s in ((1, "DONE"), (2, "IN_PROGRESS"), (3, "IN_PROGRESS"))]
+    history = {1: _hist(("IN_PROGRESS", 2), ("DONE", 2)), 2: _hist(("IN_PROGRESS", 2)),
+               3: _hist(("IN_PROGRESS", 2))}
+    texts = {"u0": XML.format(a="Item dic von", b="Bern sind"),            # p1 HTR (sent)
+             "cur1": XML.format(a="Item die von", b="Bern / sind korrigiert"),  # p1 DONE (never sent)
+             "u1": XML.format(a="x", b="y")}
+    for n in (2, 3):
+        texts[f"u0_{n}"] = XML.format(a="Itm de", b="Brn")
+    hist = {1: history[1], 2: [{**history[2][0], "url": "u0_2"}], 3: [{**history[3][0], "url": "u0_3"}]}
+    posted = []
+    monkeypatch.setattr(pl, "_login", lambda: SimpleNamespace(get=lambda url, **kw: _Resp(texts[url])))
+    monkeypatch.setattr(tp, "pages_of_document", lambda ts, c, d: pages)
+    monkeypatch.setattr(tp, "transcript_history", lambda ts, c, d: hist)
+    monkeypatch.setattr(tp, "download_image", lambda ts, p, dest: Path(dest).write_bytes(b"img"))
+    monkeypatch.setattr(tp, "post_pagexml", lambda ts, c, d, nr, xml, **kw: posted.append((nr, xml, kw)) or {})
+    monkeypatch.setattr(pl, "_prepare_image", lambda src, d: (src, 1.0))
+    monkeypatch.setattr(external_atr, "preflight",
+                        lambda m: SimpleNamespace(line=f"{m}: served", refused=False))
+    monkeypatch.setattr(external_atr, "_image_url", lambda p: "data:image/jpeg;base64,")
+    client = _Client()
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: client)
+    return client, posted
+
+
+def _args(tmp_path, **kw):
+    from ruemlang import pipeline
+    argv = ["external", "--out", str(tmp_path / "run"), "--collection", "2313234", "--doc", "7",
+            "--external-model", "gemini-4-carbon", "--workers", "1"]
+    for k, v in kw.items():
+        argv += [f"--{k.replace('_', '-')}"] + ([] if v is True else [str(v)])
+    return pipeline.build_parser().parse_args(argv)
+
+
+def test_the_step_reads_scores_builds_and_posts_only_when_asked(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    assert ep.run(_args(tmp_path)) == 0
+    root = tmp_path / "run"
+    report = json.loads((root / "report.json").read_text())
+    assert report["sample"]["eval"] == [1] and report["sample"]["random"] == [2, 3]
+    assert report["summary"]["cer_model"] == 0.0 or report["summary"]["cer_model"] < report["summary"]["cer_machine"]
+    assert client.calls == 3 and report["spend"]["usd"] == round(3 * (3000 * 4 + 500 * 20) / 1e6, 4)
+    assert (root / "doc7_p0002" / "out.xml").exists() and not posted, "dry run: built, not posted"
+    assert "Item die von" in (root / "doc7_p0002" / "out.xml").read_text()
+
+    assert ep.run(_args(tmp_path, upload=True)) == 0
+    assert client.calls == 3, "resumed: nothing read twice"
+    assert [nr for nr, _, _ in posted] == [2, 3]
+    assert posted[0][2]["status"] == "IN_PROGRESS" and posted[0][2]["parent_ts"] == 0
+    assert posted[0][2]["tool_name"] == ep.TOOL_NAME
+
+
+def test_a_page_edited_since_it_was_read_is_not_overwritten(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    ep.run(_args(tmp_path))
+    newer = {1: _hist(("IN_PROGRESS", 2), ("DONE", 2)),
+             2: [{"tsId": 99, "status": "IN_PROGRESS", "transcribed_lines": 2, "url": "x"}],
+             3: [{"tsId": 0, "status": "IN_PROGRESS", "transcribed_lines": 2, "url": "u0_3"}]}
+    monkeypatch.setattr(tp, "transcript_history", lambda ts, c, d: newer)
+    ep.run(_args(tmp_path, upload=True))
+    assert [nr for nr, _, _ in posted] == [3]
+    assert "newer than the one read" in json.loads((tmp_path / "run" / "report.json").read_text())["uploads"]["2"]
+
+
+def test_a_wrong_line_count_is_kept_but_never_posted(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    client.answer = '{"lines": ["nur eine Zeile"]}'
+    ep.run(_args(tmp_path, upload=True))
+    assert not posted and not (tmp_path / "run" / "doc7_p0002" / "out.xml").exists()
+    assert "1 line(s) for 2" in (tmp_path / "run" / "report.md").read_text()
+
+
+def test_the_prints_and_validation_sets_are_refused(tmp_path, monkeypatch):
+    _fake_world(monkeypatch, tmp_path, title="TRAINING_VALIDATION_SET_Bern_Reformation_Hertwig")
+    with pytest.raises(SystemExit, match="A_V_14"):
+        ep.run(_args(tmp_path))
+
+
+def test_the_cap_stops_before_the_next_page(tmp_path, monkeypatch):
+    client, _ = _fake_world(monkeypatch, tmp_path)
+    ep.run(_args(tmp_path, max_usd=0.03))                  # one page costs 0.022
+    assert client.calls == 1
+    assert json.loads((tmp_path / "run" / "report.json").read_text())["stopped_by_cap"]

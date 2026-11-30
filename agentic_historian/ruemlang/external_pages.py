@@ -1,0 +1,482 @@
+"""An external model reads sample pages of a Transkribus volume on its own lines.
+
+The step ``pipeline.py external``. Per document: ``--eval-pages`` corrected
+pages (DONE/FINAL) to measure against, and ``--random-pages`` untouched pages
+to read and — with ``--upload`` — post back as a new version. Each page goes to
+the model with its image **and the automatic recognition already on its
+lines**, numbered; the model returns exactly one reading per line, so the
+answer fits the lines Transkribus drew and needs no new segmentation.
+
+Three rules that decide whether a number here means anything:
+
+* **No leak on the measured pages.** A DONE page's prompt carries the machine
+  recognition a person *started from* (``first_text_version``), never the
+  corrected text it is scored against. The report puts that recognition's own
+  CER beside the model's, so the gain is visible and not assumed.
+* **Only untouched pages are written.** The random pages come from pages whose
+  current text is a machine reading nobody edited (or none); before a post the
+  page's newest version is checked again, and a page someone worked on in the
+  meantime is skipped, never overwritten.
+* **What it cost, while it runs.** Tokens per page, a running total and its
+  price (``--usd-in``/``--usd-out`` per million tokens); the run stops before a
+  page would take it past ``--max-usd``.
+
+Files under ``<out>/doc<id>_p<nnnn>/``: ``image.jpg``, ``machine.xml`` (the
+lines and text sent), ``gt.xml`` (DONE pages), ``reading.json`` (the answer, the
+tokens, the cost), ``out.xml`` (random pages, the lines rewritten),
+``uploaded.json``. ``sample.json`` and ``report.json``/``report.md`` at the top.
+Every page resumes by presence.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+from loguru import logger
+
+import config
+
+CORRECTED = ("DONE", "FINAL")
+DEFAULT_PROMPT = "bern_1528_lines_v1.md"
+TOOL_NAME = "agentic_historian external"
+#: Gemini 4 Carbon (and Argon) from 1.12.2026, 2/10 before: USD per million tokens.
+DEFAULT_USD_IN = 4.0
+DEFAULT_USD_OUT = 20.0
+LINES_SCHEMA = {
+    "type": "object",
+    "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+    "required": ["lines"],
+}
+
+
+# ── which pages ──────────────────────────────────────────────────────────────
+
+def choose_sample(pages, history: dict[int, list[dict]], *, eval_n: int, random_n: int,
+                  seed: int, first_text_version: Callable) -> dict:
+    """``{"eval": [...], "random": [...], "eval_pool": n, "random_pool": n}``.
+
+    Eval: DONE/FINAL pages with an earlier machine version to send (the prompt
+    never carries the corrected text). Random: not corrected, not edited after
+    their recognition, with lines to write into. Seeded and sorted, so a rerun
+    draws the same pages.
+    """
+    eval_pool, random_pool = [], []
+    for p in pages:
+        versions = history.get(p.page_nr, [])
+        status = str(p.status or "").upper()
+        if status in CORRECTED:
+            if first_text_version(versions) is not None:
+                eval_pool.append(p.page_nr)
+        elif first_text_version(versions) is None and (p.nr_lines or 0) > 0:
+            random_pool.append(p.page_nr)
+    rnd = random.Random(seed)
+    ev = sorted(rnd.sample(eval_pool, min(eval_n, len(eval_pool))))
+    rd = sorted(rnd.sample(random_pool, min(random_n, len(random_pool))))
+    return {"eval": ev, "random": rd, "eval_pool": len(eval_pool),
+            "random_pool": len(random_pool), "seed": seed}
+
+
+# ── the prompt ───────────────────────────────────────────────────────────────
+
+def build_prompt(template: str, machine_lines: list[str]) -> str:
+    """The template with ``{n_lines}`` and ``{machine_lines}`` filled in — by
+    replacement, not ``str.format``: the template holds JSON braces."""
+    numbered = "\n".join(f"{i}: {t.strip() if t else ''}" for i, t in enumerate(machine_lines, 1))
+    return (template.replace("{n_lines}", str(len(machine_lines)))
+                    .replace("{machine_lines}", numbered or "(no recognition on this page)"))
+
+
+def parse_lines_answer(content: str, n: int) -> tuple[Optional[list[str]], str]:
+    """``(lines, problem)``: the model's lines when it gave exactly ``n``."""
+    text = (content or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None, "not JSON"
+    lines = data.get("lines") if isinstance(data, dict) else None
+    if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+        return None, "no list of strings under 'lines'"
+    if len(lines) != n:
+        return lines, f"{len(lines)} line(s) for {n}"
+    return lines, ""
+
+
+# ── what it costs ────────────────────────────────────────────────────────────
+
+@dataclass
+class Spend:
+    usd_in: float = DEFAULT_USD_IN
+    usd_out: float = DEFAULT_USD_OUT
+    max_usd: Optional[float] = None
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def cost(self, prompt: int, completion: int) -> float:
+        return prompt * self.usd_in / 1e6 + completion * self.usd_out / 1e6
+
+    @property
+    def usd(self) -> float:
+        return self.cost(self.prompt_tokens, self.completion_tokens)
+
+    def add(self, prompt: int, completion: int) -> None:
+        with self._lock:
+            self.calls += 1
+            self.prompt_tokens += prompt
+            self.completion_tokens += completion
+
+    def room_for(self, per_page: float) -> bool:
+        """Whether one more page, at the mean cost so far, stays within the cap."""
+        return self.max_usd is None or self.usd + per_page <= self.max_usd
+
+    def per_page(self) -> float:
+        return self.usd / self.calls if self.calls else 0.0
+
+    def line(self) -> str:
+        return (f"{self.calls} page(s), {self.prompt_tokens:,} + {self.completion_tokens:,} "
+                f"tokens, {self.usd:.3f} USD ({self.per_page():.4f}/page)"
+                + (f", cap {self.max_usd:.2f}" if self.max_usd is not None else ""))
+
+
+# ── one call ─────────────────────────────────────────────────────────────────
+
+def read_page(client, model: str, image: Path, prompt: str, *, max_tokens: int,
+              reasoning: str, retries: int = 3) -> dict:
+    """One page through an OpenAI-compatible chat API, JSON lines out."""
+    from openai import APIConnectionError, APIStatusError, RateLimitError
+
+    import external_atr
+
+    body = {
+        "model": model, "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": external_atr._image_url(image)}},
+        ]}],
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "lines", "strict": True, "schema": LINES_SCHEMA}},
+    }
+    if reasoning:
+        body["reasoning_effort"] = reasoning
+    started = time.monotonic()
+    last: Optional[Exception] = None
+    for attempt in range(1, retries + 1):
+        try:
+            answer = client.chat.completions.create(**body)
+            break
+        except (RateLimitError, APIConnectionError) as exc:
+            last = exc
+        except APIStatusError as exc:
+            if exc.status_code < 500:
+                raise
+            last = exc
+        if attempt < retries:
+            time.sleep(10 * 2 ** (attempt - 1))
+    else:
+        raise RuntimeError(f"no answer after {retries} attempt(s): {last}")
+    choice = answer.choices[0]
+    usage = getattr(answer, "usage", None)
+    return {"content": choice.message.content or "",
+            "finish_reason": choice.finish_reason or "",
+            "prompt_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
+            "completion_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+            "timing_ms": int((time.monotonic() - started) * 1000)}
+
+
+# ── scoring ──────────────────────────────────────────────────────────────────
+
+def cer(ref: str, hyp: str) -> Optional[float]:
+    from rapidfuzz.distance import Levenshtein
+
+    ref = re.sub(r"\s+", " ", ref or "").strip()
+    hyp = re.sub(r"\s+", " ", hyp or "").strip()
+    if not ref:
+        return None
+    return Levenshtein.distance(ref, hyp) / len(ref)
+
+
+def score_page(gt_lines: list[str], machine_lines: list[str], model_lines: list[str]) -> dict:
+    """Page CER of the model and of the recognition it started from, against the
+    corrected text — as written and convention-normalised (#757)."""
+    import textdiff
+
+    gt, ma, mo = ("\n".join(x) for x in (gt_lines, machine_lines, model_lines))
+    norm = textdiff.normalize_convention
+    return {"gt_chars": len(re.sub(r"\s+", " ", gt).strip()),
+            "cer_model": cer(gt, mo), "cer_machine": cer(gt, ma),
+            "cer_model_norm": cer(norm(gt), norm(mo)),
+            "cer_machine_norm": cer(norm(gt), norm(ma))}
+
+
+def summarise(pages: list[dict]) -> dict:
+    """Character-weighted CER over the scored pages."""
+    def weighted(key):
+        rows = [p for p in pages if p.get(key) is not None and p.get("gt_chars")]
+        if not rows:
+            return None
+        return round(sum(p[key] * p["gt_chars"] for p in rows) / sum(p["gt_chars"] for p in rows), 4)
+    return {"pages": len(pages), **{k: weighted(k) for k in
+            ("cer_model", "cer_machine", "cer_model_norm", "cer_machine_norm")}}
+
+
+def format_report(doc: dict, sample: dict, rows: list[dict], spend: Spend, uploads: dict) -> str:
+    s = summarise([r for r in rows if r.get("kind") == "eval" and "cer_model" in r])
+    pct = lambda v: "–" if v is None else f"{100 * v:.1f} %"           # noqa: E731
+    lines = [f"# {doc.get('title') or doc.get('doc')} — external reading on the page's lines",
+             "", f"- Model `{doc.get('model')}`, prompt `{doc.get('prompt')}`, reasoning "
+             f"`{doc.get('reasoning') or 'default'}`",
+             f"- Sample (seed {sample['seed']}): {len(sample['eval'])} of {sample['eval_pool']} "
+             f"corrected pages, {len(sample['random'])} of {sample['random_pool']} untouched pages",
+             f"- Spend: {spend.line()}", "",
+             "## Against the corrected text (DONE/FINAL)", "",
+             "| | the model | the recognition it was given |", "|---|---:|---:|",
+             f"| CER | {pct(s['cer_model'])} | {pct(s['cer_machine'])} |",
+             f"| CER, notation-normalised | {pct(s['cer_model_norm'])} | {pct(s['cer_machine_norm'])} |",
+             "", f"Character-weighted over {s['pages']} page(s).", "",
+             "| page | kind | lines | CER model | CER machine | tokens | USD | note |",
+             "|---:|---|---:|---:|---:|---:|---:|---|"]
+    for r in sorted(rows, key=lambda r: r["page"]):
+        lines.append(f"| {r['page']} | {r['kind']} | {r.get('lines', '–')} | "
+                     f"{pct(r.get('cer_model'))} | {pct(r.get('cer_machine'))} | "
+                     f"{r.get('prompt_tokens', 0)}+{r.get('completion_tokens', 0)} | "
+                     f"{r.get('usd', 0):.4f} | {r.get('problem') or uploads.get(r['page'], '')} |")
+    return "\n".join(lines) + "\n"
+
+
+# ── the run ──────────────────────────────────────────────────────────────────
+
+def _page_dir(root: Path, docid: int, nr: int) -> Path:
+    d = root / f"doc{docid}_p{nr:04d}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _save(path: Path, data) -> None:
+    tmp = path.with_suffix(path.suffix + ".part")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _texts(xml: str) -> list[str]:
+    from ruemlang import pagexml
+    return [ln["text"] for ln in pagexml.parse_lines(xml)]
+
+
+def run(args) -> int:
+    """``pipeline.py external``: sample, read, score, build, and post if asked."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from openai import OpenAI
+
+    import external_atr
+    from ruemlang import pagexml
+    from ruemlang import pipeline as pl
+    from ruemlang import transkribus_pages as tp
+
+    root = Path(args.out)
+    root.mkdir(parents=True, exist_ok=True)
+    colid, docid = int(args.collection), int(args.doc)
+    model = args.external_model
+    if not model or "," in model:
+        raise SystemExit("external: one --external-model")
+    prompt_name = args.external_prompt or DEFAULT_PROMPT
+    template, digest = external_atr.load_prompt(prompt_name)
+    reasoning = (config.GEMINI_REASONING if args.external_reasoning is None
+                 else args.external_reasoning).strip()
+    spend = Spend(usd_in=args.usd_in, usd_out=args.usd_out, max_usd=args.max_usd)
+
+    ts = pl._login()
+    pages = tp.pages_of_document(ts, colid, docid)
+    by_nr = {p.page_nr: p for p in pages}
+    title = pages[0].doc_title if pages else ""
+    if not title.startswith(args.title_prefix):
+        raise SystemExit(f"doc {docid} {title!r} does not start with {args.title_prefix!r} — "
+                         "the prints and the validation sets are not read here")
+    history = tp.transcript_history(ts, colid, docid)
+    sample_path = root / "sample.json"
+    if sample_path.exists():
+        sample = json.loads(sample_path.read_text(encoding="utf-8"))
+    else:
+        sample = choose_sample(pages, history, eval_n=args.eval_pages, random_n=args.random_pages,
+                               seed=args.seed, first_text_version=tp.first_text_version)
+        sample.update({"doc": docid, "title": title})
+        _save(sample_path, sample)
+    print(f"doc {docid} {title!r}: eval {len(sample['eval'])} of {sample['eval_pool']}, "
+          f"random {len(sample['random'])} of {sample['random_pool']} (seed {sample['seed']})")
+
+    pf = external_atr.preflight(model)
+    print(pf.line)
+    if pf.refused:
+        return 2
+    client = OpenAI(base_url=config.GEMINI_BASE_URL, api_key=config.GEMINI_API_KEY,
+                    timeout=config.GEMINI_TIMEOUT_S)
+    # Pages already read count towards the spend, so a resumed run keeps its cap.
+    for kind in ("eval", "random"):
+        for nr in sample[kind]:
+            done = _page_dir(root, docid, nr) / "reading.json"
+            if done.exists():
+                a = json.loads(done.read_text(encoding="utf-8"))
+                spend.add(a.get("prompt_tokens", 0), a.get("completion_tokens", 0))
+
+    def prepare(kind: str, nr: int) -> Optional[tuple]:
+        p, d = by_nr[nr], _page_dir(root, docid, nr)
+        if (d / "reading.json").exists():
+            return None
+        versions = history.get(nr, [])
+        src = tp.first_text_version(versions) if kind == "eval" else (versions[0] if versions else None)
+        if not src or not src.get("url"):
+            return None
+        if not (d / "machine.xml").exists():
+            r = ts.get(src["url"])
+            if r.status_code != 200:
+                logger.warning(f"[external] p{nr}: version {src.get('tsId')}: HTTP {r.status_code}")
+                return None
+            (d / "machine.xml").write_text(r.text, encoding="utf-8")
+            _save(d / "machine.json", src)
+        if kind == "eval" and not (d / "gt.xml").exists():
+            r = ts.get(p.xml_url)
+            if r.status_code != 200:
+                return None
+            (d / "gt.xml").write_text(r.text, encoding="utf-8")
+        img = d / "image.orig"
+        if not img.exists():
+            tp.download_image(ts, p, img)
+        send, _ = pl._prepare_image(img, d)
+        return kind, nr, d, send, _texts((d / "machine.xml").read_text(encoding="utf-8"))
+
+    def work(job) -> dict:
+        kind, nr, d, send, machine = job
+        if not machine:
+            return {"page": nr, "kind": kind, "problem": "no lines on the page"}
+        prompt = build_prompt(template, machine)
+        try:
+            a = read_page(client, model, send, prompt, max_tokens=args.max_tokens,
+                          reasoning=reasoning)
+        except Exception as exc:                        # noqa: BLE001 — recorded, not fatal
+            return {"page": nr, "kind": kind, "problem": f"{type(exc).__name__}: {exc}"[:200]}
+        lines, problem = parse_lines_answer(a["content"], len(machine))
+        if a["finish_reason"] not in ("stop", ""):
+            problem = problem or f"finish {a['finish_reason']}"
+        spend.add(a["prompt_tokens"], a["completion_tokens"])
+        usd = spend.cost(a["prompt_tokens"], a["completion_tokens"])
+        _save(d / "reading.json", {**a, "model": model, "prompt": prompt_name, "digest": digest,
+                                 "reasoning": reasoning, "lines": lines, "problem": problem,
+                                 "n_lines": len(machine), "usd": usd,
+                                 "machine_ts": json.loads((d / "machine.json").read_text())
+                                 .get("tsId")})
+        logger.info(f"[external] p{nr} {kind}: {a['prompt_tokens']}+{a['completion_tokens']} "
+                    f"tokens, {usd:.4f} USD — {problem or 'ok'} | total {spend.line()}")
+        return {"page": nr}
+
+    jobs = [("eval", nr) for nr in sample["eval"]] + [("random", nr) for nr in sample["random"]]
+    if args.limit:
+        jobs = jobs[:args.limit]
+    stopped = False
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futures = []
+        for kind, nr in jobs:
+            if not spend.room_for(spend.per_page() * len(futures) + spend.per_page()):
+                print(f"stopped before p{nr}: the cap of {spend.max_usd} USD would be passed "
+                      f"({spend.line()})")
+                stopped = True
+                break
+            job = prepare(kind, nr)
+            if job:
+                futures.append(pool.submit(work, job))
+        for f in as_completed(futures):
+            f.result()
+
+    # score and build
+    rows, uploads = [], {}
+    for kind in ("eval", "random"):
+        for nr in sample[kind]:
+            d = _page_dir(root, docid, nr)
+            if not (d / "reading.json").exists():
+                continue
+            a = json.loads((d / "reading.json").read_text(encoding="utf-8"))
+            row = {"page": nr, "kind": kind, "lines": a.get("n_lines"),
+                   "prompt_tokens": a.get("prompt_tokens", 0),
+                   "completion_tokens": a.get("completion_tokens", 0),
+                   "usd": a.get("usd", 0.0), "problem": a.get("problem", "")}
+            lines = a.get("lines") or []
+            machine = _texts((d / "machine.xml").read_text(encoding="utf-8"))
+            if kind == "eval" and (d / "gt.xml").exists():
+                row.update(score_page(_texts((d / "gt.xml").read_text(encoding="utf-8")),
+                                      machine, lines))
+            if kind == "random" and lines and not a.get("problem"):
+                xml, changed = pagexml.replace_line_texts(
+                    (d / "machine.xml").read_text(encoding="utf-8"), lines)
+                (d / "out.xml").write_text(xml, encoding="utf-8")
+            rows.append(row)
+
+    if args.upload:
+        fresh = tp.transcript_history(ts, colid, docid)
+        for nr in sample["random"]:
+            d = _page_dir(root, docid, nr)
+            if not (d / "out.xml").exists() or (d / "uploaded.json").exists():
+                if (d / "uploaded.json").exists():
+                    uploads[nr] = "posted"
+                continue
+            a = json.loads((d / "reading.json").read_text(encoding="utf-8"))
+            newest = (fresh.get(nr) or [{}])[0]
+            if newest.get("tsId") != a.get("machine_ts"):
+                uploads[nr] = f"skipped: version {newest.get('tsId')} is newer than the one read"
+                continue
+            note = (f"{model} on the page's own lines (prompt {prompt_name}@{digest}, "
+                    f"reasoning {reasoning or 'default'}), from version {a.get('machine_ts')}")
+            res = tp.post_pagexml(ts, colid, docid, nr, (d / "out.xml").read_text(encoding="utf-8"),
+                                  status="IN_PROGRESS", note=note, parent_ts=a.get("machine_ts"),
+                                  tool_name=TOOL_NAME)
+            _save(d / "uploaded.json", {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "result": res})
+            uploads[nr] = "posted"
+    else:
+        for nr in sample["random"]:
+            if (_page_dir(root, docid, nr) / "out.xml").exists():
+                uploads[nr] = "built, not posted (dry run)"
+
+    meta = {"doc": docid, "title": title, "model": model, "prompt": f"{prompt_name}@{digest}",
+            "reasoning": reasoning}
+    report = format_report(meta, sample, rows, spend, uploads)
+    (root / "report.md").write_text(report, encoding="utf-8")
+    _save(root / "report.json", {**meta, "sample": sample,
+                                 "summary": summarise([r for r in rows if "cer_model" in r]),
+                                 "spend": {"pages": spend.calls, "prompt_tokens": spend.prompt_tokens,
+                                           "completion_tokens": spend.completion_tokens,
+                                           "usd": round(spend.usd, 4),
+                                           "usd_in_per_m": spend.usd_in,
+                                           "usd_out_per_m": spend.usd_out},
+                                 "rows": rows, "uploads": uploads, "stopped_by_cap": stopped})
+    print(report)
+    return 0
+
+
+def add_parser(sub) -> None:
+    e = sub.add_parser("external", help="an external model reads sample pages on their own lines")
+    e.add_argument("--out", required=True)
+    e.add_argument("--collection", required=True)
+    e.add_argument("--doc", required=True)
+    e.add_argument("--external-model", required=True)
+    e.add_argument("--external-prompt", default=None)
+    e.add_argument("--external-reasoning", default=None)
+    e.add_argument("--eval-pages", type=int, default=10)
+    e.add_argument("--random-pages", type=int, default=40)
+    e.add_argument("--seed", type=int, default=1528)
+    e.add_argument("--limit", type=int, default=None, help="read only the first N sampled pages")
+    e.add_argument("--workers", type=int, default=4)
+    e.add_argument("--max-tokens", type=int, default=16384)
+    e.add_argument("--usd-in", type=float, default=DEFAULT_USD_IN)
+    e.add_argument("--usd-out", type=float, default=DEFAULT_USD_OUT)
+    e.add_argument("--max-usd", type=float, default=5.0, help="per document")
+    e.add_argument("--title-prefix", default="A_V_14")
+    e.add_argument("--upload", action="store_true",
+                   help="post the random pages as new IN_PROGRESS versions")
+    e.set_defaults(func=run)

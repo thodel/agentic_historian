@@ -64,7 +64,7 @@ TRAIN_JOB_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.:-]{1,80}$")
 
 TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
-PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload")
+PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -241,7 +241,7 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
         raise JobError(f"step must be one of {', '.join(PIPELINE_STEPS)}, got {step!r}")
     out = Path(config.VLM_TEST_ROOT) / jobs.validate_run(run)
     argv = [_py(), str(PIPELINE), step, "--out", str(out)]
-    if step in ("survey", "plan", "eval", "run"):
+    if step in ("survey", "plan", "eval", "run", "external"):
         # Required: the CLI's own default is Rümlang, which over MCP would be a
         # silent choice nobody made.
         argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc")]
@@ -253,6 +253,26 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
         if step not in ("eval", "run"):
             raise JobError("on_page_lines belongs to step eval or run")
         argv.append("--on-page-lines")
+    if step == "external":
+        # An external model reads sample pages on their own lines: 10 corrected
+        # pages measured, 40 untouched ones read, posted only with upload=true.
+        model = _model(external_model, "external_model")
+        if not model or "," in str(external_model):
+            raise JobError("step external needs exactly one external_model")
+        argv += ["--external-model", model]
+        if external_prompt:
+            if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$", external_prompt):
+                raise JobError(f"external_prompt: a file name under prompts/, got {external_prompt!r}")
+            argv += ["--external-prompt", external_prompt]
+        if external_reasoning is not None:
+            if external_reasoning not in ("", *REASONING_LEVELS):
+                raise JobError(f"external_reasoning: one of {', '.join(REASONING_LEVELS)} or ''")
+            argv += ["--external-reasoning", external_reasoning]
+        if limit is not None:
+            argv += ["--limit", str(_number(limit, 1, 10000, "limit", int))]
+        if upload:
+            argv.append("--upload")
+        return argv
     p = _pages(pages)
     if p:
         argv += ["--pages", p]
@@ -321,7 +341,7 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
 
 def pipeline_job(step: str, run: str, **kw) -> dict:
     argv = pipeline_argv(step, run, **kw)
-    posts = step in ("run", "upload") and kw.get("upload")
+    posts = step in ("run", "upload", "external") and kw.get("upload")
     return {"ok": True, "step": step, "run_dir": str(Path(config.VLM_TEST_ROOT) / run),
             "posts_to_transkribus": bool(posts),
             **jobs.start_and_peek(f"transkribus-{step}", argv)}
