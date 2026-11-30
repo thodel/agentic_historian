@@ -25,7 +25,8 @@ def _page(nr, status="IN_PROGRESS", lines=20):
 
 def _hist(*texts):
     """Versions newest first; ``texts`` oldest first as (status, transcribed_lines)."""
-    return [{"tsId": i, "status": s, "transcribed_lines": n, "url": f"u{i}"}
+    return [{"tsId": i, "status": s, "transcribed_lines": n, "url": f"u{i}",
+             "toolName": "" if s in ("DONE", "FINAL") else "TrHtr recognition"}
             for i, (s, n) in reversed(list(enumerate(texts)))]
 
 
@@ -36,7 +37,9 @@ def test_the_sample_measures_corrected_pages_and_reads_untouched_ones():
         1: _hist(("IN_PROGRESS", 20), ("DONE", 20)),       # HTR, then corrected: eval
         2: _hist(("DONE", 20)),                            # typed from scratch: nothing to send
         3: _hist(("IN_PROGRESS", 20)),                     # untouched HTR: random
-        4: _hist(("IN_PROGRESS", 20), ("IN_PROGRESS", 20)),  # someone is editing it: never
+        4: [{"tsId": 1, "status": "IN_PROGRESS", "transcribed_lines": 20, "toolName": ""},
+            {"tsId": 0, "status": "IN_PROGRESS", "transcribed_lines": 20, "toolName": "TrHtr"}],
+           # a person saved over the HTR: never
         5: _hist(),                                        # lines, no text yet: random
         6: _hist(("IN_PROGRESS", 0)),                      # no lines to write into: never
         7: _hist(("IN_PROGRESS", 20), ("FINAL", 20)),      # FINAL counts as corrected
@@ -250,3 +253,33 @@ def test_the_cap_stops_before_the_next_page(tmp_path, monkeypatch):
     ep.run(_args(tmp_path, max_usd=0.03))                  # one page costs 0.022
     assert client.calls == 1
     assert json.loads((tmp_path / "run" / "report.json").read_text())["stopped_by_cap"]
+
+
+def test_a_second_machine_reading_is_no_edit():
+    """30.11.2026: our October re-read of A V 1447 is a second machine version;
+    the first rule counted those 544 pages as edited and drew from 51."""
+    pages = [_page(1), _page(2)]
+    history = {
+        1: [{"tsId": 2, "transcribed_lines": 20, "toolName": "agentic_historian ruemlang"},
+            {"tsId": 1, "transcribed_lines": 20, "toolName": "TrHtr recognition"}],
+        2: [{"tsId": 2, "transcribed_lines": 20, "toolName": ""},
+            {"tsId": 1, "transcribed_lines": 20, "toolName": "agentic_historian ruemlang"}],
+    }
+    s = ep.choose_sample(pages, history, eval_n=10, random_n=40, seed=1,
+                         first_text_version=tp.first_text_version)
+    assert s["random"] == [1] and s["rule"] == ep.RANDOM_RULE
+    for name in ("TrHtr recognition 2.41.0 - Model: 51170", "PyLaia decoding 2.49.0",
+                 "agentic_historian ruemlang", "agentic_historian external"):
+        assert ep.MACHINE_TOOL.search(name), name
+    for name in ("", "Transkribus Lite", "Transkribus Expert Client", "Tobias"):
+        assert not ep.MACHINE_TOOL.search(name), "unknown counts as a person"
+
+
+def test_an_old_sample_gets_new_random_pages_unless_some_were_read():
+    old = {"eval": [12, 30], "random": [148, 149], "random_pool": 51, "seed": 1528}
+    fresh = {"eval": [5], "random": [200, 300], "random_pool": 560}
+    new = ep.redraw_random(old, fresh, set())
+    assert new["eval"] == [12, 30] and new["random"] == [200, 300] and new["rule"] == ep.RANDOM_RULE
+    kept = ep.redraw_random(old, fresh, {149})
+    assert kept["random"] == [148, 149] and "kept" in kept["rule"]
+    assert ep.redraw_random(new, {"random": [1]}, set()) == new
