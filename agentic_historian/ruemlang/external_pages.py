@@ -44,16 +44,22 @@ from loguru import logger
 import config
 
 CORRECTED = ("DONE", "FINAL")
-DEFAULT_PROMPT = "bern_1528_lines_v1.md"
+DEFAULT_PROMPT = "bern_1528_lines_v2.md"
 TOOL_NAME = "agentic_historian external"
 #: Gemini 4 Carbon (and Argon) from 1.12.2026, 2/10 before: USD per million tokens.
 DEFAULT_USD_IN = 4.0
 DEFAULT_USD_OUT = 20.0
 LINES_SCHEMA = {
     "type": "object",
-    "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+    "properties": {"lines": {"type": "array", "items": {"type": "string"}},
+                   # v2 prompts: lines that also carry an unnumbered line's text
+                   "lines_with_extra_text": {"type": "array", "items": {"type": "integer"}}},
     "required": ["lines"],
 }
+#: How much of the print goes into a ``{print_passage}`` prompt: the located
+#: passage and this many characters either side, at most PRINT_MAX_CHARS.
+PRINT_MARGIN_CHARS = 400
+PRINT_MAX_CHARS = 6000
 
 
 # ── which pages ──────────────────────────────────────────────────────────────
@@ -130,12 +136,42 @@ def redraw_random(old: dict, fresh: dict, already_read: set[int], random_n: int)
 
 # ── the prompt ───────────────────────────────────────────────────────────────
 
-def build_prompt(template: str, machine_lines: list[str]) -> str:
-    """The template with ``{n_lines}`` and ``{machine_lines}`` filled in — by
-    replacement, not ``str.format``: the template holds JSON braces."""
+def build_prompt(template: str, machine_lines: list[str], print_passage: str = "") -> str:
+    """The template with ``{n_lines}``, ``{machine_lines}`` and ``{print_passage}``
+    filled in — by replacement, not ``str.format``: the template holds JSON braces."""
     numbered = "\n".join(f"{i}: {t.strip() if t else ''}" for i, t in enumerate(machine_lines, 1))
     return (template.replace("{n_lines}", str(len(machine_lines)))
-                    .replace("{machine_lines}", numbered or "(no recognition on this page)"))
+                    .replace("{machine_lines}", numbered or "(no recognition on this page)")
+                    .replace("{print_passage}",
+                             print_passage or "(no matching passage was found in the print)"))
+
+
+def print_passage(reference, machine_lines: list[str]) -> tuple[str, dict]:
+    """The print's passage for a page, found from its machine recognition.
+
+    ``textalign.Reference.locate`` (as the Rümlang adjudication used it, 10.2026),
+    widened by PRINT_MARGIN_CHARS either side so a page that starts mid-sentence
+    in the print still has its beginning, capped at PRINT_MAX_CHARS. Only the
+    *machine* text is the key — on a scored page the corrected text never is.
+    """
+    text = "\n".join(t for t in machine_lines if t)
+    found = reference.locate(text) if reference is not None and text.strip() else None
+    if found is None or found.weak:
+        return "", {"found": False}
+    a = max(0, found.start - PRINT_MARGIN_CHARS)
+    b = min(len(reference.text), found.end + PRINT_MARGIN_CHARS, a + PRINT_MAX_CHARS)
+    return reference.text[a:b].strip(), {"found": True, "score": round(found.score, 3),
+                                         "pages": list(found.pages or ()), "chars": b - a}
+
+
+def extra_text_lines(content: str, n: int) -> list[int]:
+    """The v2 answer's ``lines_with_extra_text``, valid numbers only, sorted."""
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (content or "").strip())
+    try:
+        got = json.loads(text).get("lines_with_extra_text") or []
+    except (ValueError, AttributeError):
+        return []
+    return sorted({int(x) for x in got if isinstance(x, int) and 1 <= x <= n})
 
 
 def parse_lines_answer(content: str, n: int) -> tuple[Optional[list[str]], str]:
@@ -294,7 +330,13 @@ def format_report(doc: dict, sample: dict, rows: list[dict], spend: Spend, uploa
         lines.append(f"| {r['page']} | {r['kind']} | {r.get('lines', '–')} | "
                      f"{pct(r.get('cer_model'))} | {pct(r.get('cer_machine'))} | "
                      f"{r.get('prompt_tokens', 0)}+{r.get('completion_tokens', 0)} | "
-                     f"{r.get('usd', 0):.4f} | {r.get('problem') or uploads.get(r['page'], '')} |")
+                     f"{r.get('usd', 0):.4f} | "
+                     + "; ".join(x for x in (
+                         r.get("problem"),
+                         f"‖ in line(s) {', '.join(map(str, r['extra_text_lines']))}"
+                         if r.get("extra_text_lines") else "",
+                         "print not found" if r.get("print_found") is False else "",
+                         uploads.get(r["page"], "")) if x) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -339,6 +381,13 @@ def run(args) -> int:
     reasoning = (config.GEMINI_REASONING if args.external_reasoning is None
                  else args.external_reasoning).strip()
     spend = Spend(usd_in=args.usd_in, usd_out=args.usd_out, max_usd=args.max_usd)
+    reference = None
+    if "{print_passage}" in template:
+        from ruemlang import textalign
+        ref_file = Path(args.print_reference) if args.print_reference else pl.DEFAULT_REFERENCE
+        reference = textalign.Reference(ref_file.read_text(encoding="utf-8"))
+        print(f"print: {ref_file.name} ({len(reference.text):,} chars) — the located passage "
+              f"goes into every prompt")
 
     ts = pl._login()
     pages = tp.pages_of_document(ts, colid, docid)
@@ -408,7 +457,8 @@ def run(args) -> int:
         kind, nr, d, send, machine = job
         if not machine:
             return {"page": nr, "kind": kind, "problem": "no lines on the page"}
-        prompt = build_prompt(template, machine)
+        passage, where = print_passage(reference, machine) if reference is not None else ("", {})
+        prompt = build_prompt(template, machine, passage)
         try:
             a = read_page(client, model, send, prompt, max_tokens=args.max_tokens,
                           reasoning=reasoning)
@@ -440,6 +490,8 @@ def run(args) -> int:
         _save(d / "reading.json", {**a, "model": model, "prompt": prompt_name, "digest": digest,
                                  "reasoning": reasoning, "lines": lines, "problem": problem,
                                  "n_lines": len(machine), "usd": usd, "retried": retried,
+                                 "extra_text_lines": extra_text_lines(a["content"], len(machine)),
+                                 "print": where,
                                  "machine_ts": json.loads((d / "machine.json").read_text())
                                  .get("tsId")})
         logger.info(f"[external] p{nr} {kind}: {a['prompt_tokens']}+{a['completion_tokens']} "
@@ -475,7 +527,9 @@ def run(args) -> int:
             row = {"page": nr, "kind": kind, "lines": a.get("n_lines"),
                    "prompt_tokens": a.get("prompt_tokens", 0),
                    "completion_tokens": a.get("completion_tokens", 0),
-                   "usd": a.get("usd", 0.0), "problem": a.get("problem", "")}
+                   "usd": a.get("usd", 0.0), "problem": a.get("problem", ""),
+                   "extra_text_lines": a.get("extra_text_lines") or [],
+                   "print_found": (a.get("print") or {}).get("found")}
             lines = a.get("lines") or []
             machine = _texts((d / "machine.xml").read_text(encoding="utf-8"))
             if kind == "eval" and (d / "gt.xml").exists():
@@ -502,6 +556,11 @@ def run(args) -> int:
                 continue
             note = (f"{model} on the page's own lines (prompt {prompt_name}@{digest}, "
                     f"reasoning {reasoning or 'default'}), from version {a.get('machine_ts')}")
+            if a.get("extra_text_lines"):
+                # Variante 1 (30.11.2026): text of a line the segmentation missed
+                # sits in its neighbour after " ‖ " — said where a corrector sees it.
+                note = (f"Segmentierung prüfen: Zeile(n) {', '.join(map(str, a['extra_text_lines']))} "
+                        f"enthalten nach ‖ den Text einer weiteren Zeile. " + note)
             res = tp.post_pagexml(ts, colid, docid, nr, (d / "out.xml").read_text(encoding="utf-8"),
                                   status="IN_PROGRESS", note=note, parent_ts=a.get("machine_ts"),
                                   tool_name=TOOL_NAME)
@@ -546,6 +605,9 @@ def add_parser(sub) -> None:
     e.add_argument("--usd-out", type=float, default=DEFAULT_USD_OUT)
     e.add_argument("--max-usd", type=float, default=5.0, help="per document")
     e.add_argument("--title-prefix", default="A_V_14")
+    e.add_argument("--print-reference", default=None,
+                   help="the print's text for a {print_passage} prompt "
+                        "(default: docs/ruemlang/druck1528_transkription.txt)")
     e.add_argument("--upload", action="store_true",
                    help="post the random pages as new IN_PROGRESS versions")
     e.set_defaults(func=run)

@@ -59,7 +59,7 @@ def test_the_sample_measures_corrected_pages_and_reads_untouched_ones():
 
 def test_the_prompt_numbers_the_recognition_and_keeps_the_json_braces():
     from external_atr import load_prompt
-    tpl, _ = load_prompt(ep.DEFAULT_PROMPT)
+    tpl, _ = load_prompt("bern_1528_lines_v1.md")
     p = ep.build_prompt(tpl, ["Item die von", "", "Bern  "])
     assert "1: Item die von\n2: \n3: Bern" in p
     assert "exactly 3 strings" in p and '{"lines": [...]}' in p
@@ -307,3 +307,63 @@ def test_a_wrong_line_count_is_asked_again_once(tmp_path, monkeypatch):
     rec = json.loads((tmp_path / "run" / "doc7_p0001" / "reading.json").read_text())
     assert rec["retried"] and rec["problem"] == "" and rec["prompt_tokens"] == 6000
     assert client.calls == 4, "three pages, one asked twice"
+
+
+# ── v2: lines the segmentation missed (Variante 1), and the print (A/B) ─────
+
+def test_v2_lets_a_missed_line_ride_along_and_says_where():
+    from external_atr import load_prompt
+    tpl, _ = load_prompt(ep.DEFAULT_PROMPT)
+    assert ep.DEFAULT_PROMPT == "bern_1528_lines_v2.md"
+    p = ep.build_prompt(tpl, ["a", "b"])
+    assert "lines_with_extra_text" in p and " ‖ " in p and "exactly 2 strings" in p
+    content = '{"lines": ["a ‖ a2", "b"], "lines_with_extra_text": [1, 7, "x"]}'
+    assert ep.parse_lines_answer(content, 2) == (["a ‖ a2", "b"], "")
+    assert ep.extra_text_lines(content, 2) == [1], "only valid line numbers"
+    assert ep.extra_text_lines('{"lines": []}', 2) == [] and ep.extra_text_lines("x", 2) == []
+
+
+def test_the_print_passage_is_found_from_the_machine_text_and_bounded():
+    from ruemlang import textalign
+    filler = " ".join(f"wort{i}" for i in range(3000))
+    text = ("[Druck 1528 S. 20]\n" + filler + " Die erste Schlußred vnd der selben gründ "
+            "hat Berchtoldus Haller eroffnet vnd geredt " + filler)
+    ref = textalign.Reference(text)
+    passage, where = ep.print_passage(ref, ["Die erst schlusred vnd der selben grund",
+                                            "hat berchtoldus haller eroffnet vnd"])
+    assert where["found"] and "Berchtoldus Haller" in passage
+    assert len(passage) <= ep.PRINT_MAX_CHARS
+    none, where = ep.print_passage(ref, ["ganz anderer text ohne treffer hier"])
+    assert none == "" and where == {"found": False}
+    from external_atr import load_prompt
+    tpl, _ = load_prompt("bern_1528_lines_print_v1.md")
+    assert "Berchtoldus Haller" in ep.build_prompt(tpl, ["x"], passage)
+    assert "no matching passage" in ep.build_prompt(tpl, ["x"], "")
+
+
+def test_a_page_with_a_missed_line_is_posted_with_a_note(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    client.answer = '{"lines": ["Item die von ‖ und mer", "Bern / sind"], "lines_with_extra_text": [1]}'
+    ep.run(_args(tmp_path, upload=True))
+    assert posted and posted[0][2]["note"].startswith("Segmentierung prüfen: Zeile(n) 1 enthalten nach ‖")
+    assert "‖ in line(s) 1" in (tmp_path / "run" / "report.md").read_text()
+
+
+def test_a_print_prompt_sends_the_located_passage(tmp_path, monkeypatch):
+    client, _ = _fake_world(monkeypatch, tmp_path)
+    ref = tmp_path / "druck.txt"
+    ref.write_text("[Druck 1528 S. 5]\n" + " ".join(f"w{i}" for i in range(500))
+                   + " Itm de Brn Item dic von Bern sind " + " ".join(f"v{i}" for i in range(500)),
+                   encoding="utf-8")
+    seen = []
+    orig = client._create
+
+    def spy(**body):
+        seen.append(body["messages"][0]["content"][0]["text"])
+        return orig(**body)
+
+    client.chat.completions.create = spy
+    ep.run(_args(tmp_path, external_prompt="bern_1528_lines_print_v1.md", print_reference=ref))
+    assert any("Item dic von Bern sind" in t for t in seen), "the passage found from the HTR"
+    rec = json.loads((tmp_path / "run" / "doc7_p0001" / "reading.json").read_text())
+    assert rec["print"]["found"] is True
