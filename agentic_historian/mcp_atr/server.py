@@ -1517,6 +1517,13 @@ def build_server(provider=None, auth_settings=None):
           Transkribus as a new IN_PROGRESS version only with ``upload=true``.
           Do it once without, on ``pages`` or ``limit=3``, and look.
         * ``upload`` — post what ``run`` built (dry run unless ``upload=true``).
+        * ``external`` — one external model (``external_model``) reads a sample
+          of an ``A_V_14…`` volume on the page's own lines, with the machine
+          recognition per line in the prompt: 10 DONE pages scored against the
+          corrected text (the prompt carries only the recognition a person
+          started from), 40 untouched pages read and, with ``upload=true``,
+          posted as new IN_PROGRESS versions. Tokens and USD per page, a cap per
+          document; ``limit`` reads only the first N sampled pages (a smoke run).
 
         Readers: A line VLM, B TrOCR, C page VLM (defaults: the Rümlang set),
         D ``extra_model`` (a kraken model trained on the volume).
