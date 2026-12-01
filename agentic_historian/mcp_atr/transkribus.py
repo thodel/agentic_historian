@@ -64,7 +64,7 @@ TRAIN_JOB_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.:-]{1,80}$")
 
 TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
-PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external")
+PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -253,6 +253,15 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
         if step not in ("eval", "run"):
             raise JobError("on_page_lines belongs to step eval or run")
         argv.append("--on-page-lines")
+    if step == "handoff":
+        # The run's page folders to the private handoff dataset (1.12.2026:
+        # Fable read through the subscription, in a session without tei).
+        p = _pages(pages)
+        if p:
+            argv += ["--pages", p]
+        if not upload:
+            argv.append("--dry-run")
+        return argv
     if step == "external":
         # An external model reads sample pages on their own lines: 10 corrected
         # pages measured, 40 untouched ones read, posted only with upload=true.

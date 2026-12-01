@@ -1529,6 +1529,10 @@ def build_server(provider=None, auth_settings=None):
           API (`ANTHROPIC_API_KEY`), priced as themselves; a page that already
           carries an external reading is read from the recognition below it
           and is not overwritten.
+        * ``handoff`` — the run's page folders (image, the recognition sent,
+          corrected text, an earlier reading) to the private dataset
+          ``dh-unibe/agentic-historian-handoff`` under the run's name, for a
+          reader outside tei; ``pages`` narrows, dry run unless ``upload=true``.
 
         Readers: A line VLM, B TrOCR, C page VLM (defaults: the Rümlang set),
         D ``extra_model`` (a kraken model trained on the volume).
