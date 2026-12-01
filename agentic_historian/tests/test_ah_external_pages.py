@@ -367,3 +367,56 @@ def test_a_print_prompt_sends_the_located_passage(tmp_path, monkeypatch):
     assert any("Item dic von Bern sind" in t for t in seen), "the passage found from the HTR"
     rec = json.loads((tmp_path / "run" / "doc7_p0001" / "reading.json").read_text())
     assert rec["print"]["found"] is True
+
+
+# ── 1.12.2026: examples from the same volume, named pages, review.html ──────
+
+def test_examples_never_come_from_the_page_read_and_show_the_differences():
+    pages = {10: (["Item dic von", "Bern"], ["Item die von", "Bern"]),
+             12: (["vnd gsagt", "das"], ["vnnd gesagt", "das"]),
+             40: (["fern", "x"], ["ferne", "y"])}
+    ex = ep.example_pairs(pages, exclude=10)
+    assert "Item dic von" not in ex, "the page being read lends nothing"
+    assert "vnd gsagt  →  vnnd gesagt" in ex and "das  →  das" not in ex
+    assert ep.example_pairs(pages, exclude=10, n_pages=1).count("→") == 1, "the nearest page only"
+    assert ep.example_pairs({5: (["a", "b"], ["a"])}, exclude=1) == "", "lines that do not line up"
+
+
+def test_an_examples_prompt_sends_pairs_from_the_other_measured_pages(tmp_path, monkeypatch):
+    client, _ = _fake_world(monkeypatch, tmp_path)
+    seen = []
+    orig = client._create
+    client.chat.completions.create = lambda **b: seen.append(b["messages"][0]["content"][0]["text"]) or orig(**b)
+    ep.run(_args(tmp_path, external_prompt="bern_1528_lines_examples_v1.md"))
+    assert seen and all("{examples}" not in t for t in seen)
+    own = [t for t in seen if "1: Item dic von" in t]
+    others = [t for t in seen if "1: Itm de" in t]
+    assert own and all("korrigiert" not in t for t in own), "the measured page never sees its answer"
+    assert others and all("Bern sind  →  Bern / sind korrigiert" in t for t in others)
+
+
+def test_named_pages_are_read_exactly_and_nothing_is_measured(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    ep.run(_args(tmp_path, pages="1-3", upload=True))
+    s = json.loads((tmp_path / "run" / "sample.json").read_text())
+    assert s["eval"] == [] and s["random"] == [2, 3], "page 1 is corrected: left out"
+    assert sorted(nr for nr, _, _ in posted) == [2, 3] and client.calls == 2
+
+
+def test_the_review_page_shows_each_reading_and_collects_the_unticked(tmp_path, monkeypatch):
+    client, _ = _fake_world(monkeypatch, tmp_path)
+    client.answers = ['{"lines": ["Item die von ‖ mer", "Bern / sind"], "lines_with_extra_text": [1]}']
+    ep.run(_args(tmp_path))
+    page = (tmp_path / "run" / "review.html").read_text()
+    assert page.startswith("<!doctype html>") and "Seite 1" in page and "Seite 3" in page
+    assert "<ins>" in page and "class='flag'" in page, "changes and the ‖ line are marked"
+    assert "Modell gegen den korrigierten Text" in page, "the measured page shows the DONE text"
+    assert page.count("class='up'") == 2 and "id='off'" in page, "one box per page that may be posted"
+    assert "<script src" not in page and "<link" not in page, "self-contained: nothing fetched"
+
+
+def test_diff_marks_removed_and_added_text():
+    from ruemlang import review_html
+    assert review_html.diff_html("Bern sind", "Bern / sind") == "Bern <ins>/ </ins>sind"
+    assert review_html.diff_html("dic", "die") == "di<del>c</del><ins>e</ins>"
+    assert review_html.diff_html("<a>", "<b>") == "&lt;<del>a</del><ins>b</ins>&gt;"

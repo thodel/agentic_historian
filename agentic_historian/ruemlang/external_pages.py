@@ -136,14 +136,50 @@ def redraw_random(old: dict, fresh: dict, already_read: set[int], random_n: int)
 
 # ── the prompt ───────────────────────────────────────────────────────────────
 
-def build_prompt(template: str, machine_lines: list[str], print_passage: str = "") -> str:
-    """The template with ``{n_lines}``, ``{machine_lines}`` and ``{print_passage}``
-    filled in — by replacement, not ``str.format``: the template holds JSON braces."""
+def build_prompt(template: str, machine_lines: list[str], print_passage: str = "",
+                 examples: str = "") -> str:
+    """The template with ``{n_lines}``, ``{machine_lines}``, ``{print_passage}`` and
+    ``{examples}`` filled in — by replacement, not ``str.format``: the template
+    holds JSON braces."""
     numbered = "\n".join(f"{i}: {t.strip() if t else ''}" for i, t in enumerate(machine_lines, 1))
     return (template.replace("{n_lines}", str(len(machine_lines)))
                     .replace("{machine_lines}", numbered or "(no recognition on this page)")
                     .replace("{print_passage}",
-                             print_passage or "(no matching passage was found in the print)"))
+                             print_passage or "(no matching passage was found in the print)")
+                    .replace("{examples}", examples or "(no corrected examples available)"))
+
+
+#: How many corrected line pairs an ``{examples}`` prompt shows, from how many pages.
+EXAMPLE_LINES = 12
+EXAMPLE_PAGES = 2
+
+
+def example_pairs(pages: dict[int, tuple[list[str], list[str]]], exclude: int,
+                  n_lines: int = EXAMPLE_LINES, n_pages: int = EXAMPLE_PAGES) -> str:
+    """``before → after`` pairs from corrected pages of the same volume (#4, 1.12.2026).
+
+    ``pages`` maps a corrected page to (machine lines, corrected lines). The page
+    being read (``exclude``) never lends an example — on a scored page that would
+    be the answer. The nearest pages by number come first, and only lines whose
+    machine reading and correction line up (same count on the page) and differ:
+    those are the lines that show the edition's notation.
+    """
+    import textdiff
+
+    out: list[str] = []
+    near = sorted((nr for nr in pages if nr != exclude), key=lambda nr: (abs(nr - exclude), nr))
+    per_page = max(1, n_lines // max(1, n_pages))
+    for nr in near[:n_pages]:
+        machine, corrected = pages[nr]
+        if len(machine) != len(corrected):
+            continue
+        took = 0
+        for a, b in zip(machine, corrected):
+            a, b = (a or "").strip(), (b or "").strip()
+            if a and b and a != b and textdiff.normalize_convention(a) != "" and took < per_page:
+                out.append(f"{a}  →  {b}")
+                took += 1
+    return "\n".join(out[:n_lines])
 
 
 def print_passage(reference, machine_lines: list[str]) -> tuple[str, dict]:
@@ -409,6 +445,18 @@ def run(args) -> int:
     else:
         sample = fresh
     sample.pop("random_order", None)
+    if args.pages:
+        # Named pages (Cyro, 1.12.2026: the first 50 empty ones, segmented first):
+        # read exactly these, no measured pages, under the same rule as a draw.
+        wanted = pl._page_selection(args.pages) or set()
+        ok = {p.page_nr for p in pages
+              if str(p.status or "").upper() not in CORRECTED and (p.nr_lines or 0) > 0
+              and machine_only(history.get(p.page_nr, []))}
+        left = sorted(wanted - ok)
+        if left:
+            print(f"--pages: left out (corrected, no lines, or a person's version): {left}")
+        sample = {**sample, "eval": [], "random": sorted(wanted & ok),
+                  "random_pool": len(wanted), "rule": f"{RANDOM_RULE}, named pages"}
     _save(sample_path, sample)
     print(f"doc {docid} {title!r}: eval {len(sample['eval'])} of {sample['eval_pool']}, "
           f"random {len(sample['random'])} of {sample['random_pool']} (seed {sample['seed']})")
@@ -427,26 +475,41 @@ def run(args) -> int:
                 a = json.loads(done.read_text(encoding="utf-8"))
                 spend.add(a.get("prompt_tokens", 0), a.get("completion_tokens", 0))
 
-    def prepare(kind: str, nr: int) -> Optional[tuple]:
+    def fetch_texts(kind: str, nr: int) -> bool:
         p, d = by_nr[nr], _page_dir(root, docid, nr)
-        if (d / "reading.json").exists():
-            return None
         versions = history.get(nr, [])
         src = tp.first_text_version(versions) if kind == "eval" else (versions[0] if versions else None)
         if not src or not src.get("url"):
-            return None
+            return False
         if not (d / "machine.xml").exists():
             r = ts.get(src["url"])
             if r.status_code != 200:
                 logger.warning(f"[external] p{nr}: version {src.get('tsId')}: HTTP {r.status_code}")
-                return None
+                return False
             (d / "machine.xml").write_text(r.text, encoding="utf-8")
             _save(d / "machine.json", src)
         if kind == "eval" and not (d / "gt.xml").exists():
             r = ts.get(p.xml_url)
             if r.status_code != 200:
-                return None
+                return False
             (d / "gt.xml").write_text(r.text, encoding="utf-8")
+        return True
+
+    examples_from: dict[int, tuple[list[str], list[str]]] = {}
+    if "{examples}" in template:
+        for nr in sample["eval"]:
+            d = _page_dir(root, docid, nr)
+            if fetch_texts("eval", nr) and (d / "gt.xml").exists():
+                examples_from[nr] = (_texts((d / "machine.xml").read_text(encoding="utf-8")),
+                                     _texts((d / "gt.xml").read_text(encoding="utf-8")))
+        print(f"examples: corrected line pairs from {len(examples_from)} page(s), never the page read")
+
+    def prepare(kind: str, nr: int) -> Optional[tuple]:
+        p, d = by_nr[nr], _page_dir(root, docid, nr)
+        if (d / "reading.json").exists():
+            return None
+        if not fetch_texts(kind, nr):
+            return None
         img = d / "image.orig"
         if not img.exists():
             tp.download_image(ts, p, img)
@@ -458,7 +521,8 @@ def run(args) -> int:
         if not machine:
             return {"page": nr, "kind": kind, "problem": "no lines on the page"}
         passage, where = print_passage(reference, machine) if reference is not None else ("", {})
-        prompt = build_prompt(template, machine, passage)
+        examples = example_pairs(examples_from, exclude=nr) if examples_from else ""
+        prompt = build_prompt(template, machine, passage, examples)
         try:
             a = read_page(client, model, send, prompt, max_tokens=args.max_tokens,
                           reasoning=reasoning)
@@ -583,6 +647,12 @@ def run(args) -> int:
                                            "usd_in_per_m": spend.usd_in,
                                            "usd_out_per_m": spend.usd_out},
                                  "rows": rows, "uploads": uploads, "stopped_by_cap": stopped})
+    try:
+        from ruemlang.review_html import write_review
+        write_review(root, docid, meta, sample, rows, uploads)
+        print(f"review: {root / 'review.html'}")
+    except Exception as exc:                            # noqa: BLE001 — the run is done regardless
+        logger.warning(f"[external] review.html not written: {type(exc).__name__}: {exc}")
     print(report)
     return 0
 
@@ -605,6 +675,9 @@ def add_parser(sub) -> None:
     e.add_argument("--usd-out", type=float, default=DEFAULT_USD_OUT)
     e.add_argument("--max-usd", type=float, default=5.0, help="per document")
     e.add_argument("--title-prefix", default="A_V_14")
+    e.add_argument("--pages", default=None,
+                   help="read exactly these pages (e.g. 16-18,20-66) instead of a sample; "
+                        "no measured pages")
     e.add_argument("--print-reference", default=None,
                    help="the print's text for a {print_passage} prompt "
                         "(default: docs/ruemlang/druck1528_transkription.txt)")
