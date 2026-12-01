@@ -270,6 +270,9 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
             argv += ["--external-reasoning", external_reasoning]
         if limit is not None:
             argv += ["--limit", str(_number(limit, 1, 10000, "limit", int))]
+        p = _pages(pages)
+        if p:
+            argv += ["--pages", p]           # exactly these pages, no measured ones
         if upload:
             argv.append("--upload")
         return argv
