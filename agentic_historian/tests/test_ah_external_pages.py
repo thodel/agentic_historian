@@ -420,3 +420,105 @@ def test_diff_marks_removed_and_added_text():
     assert review_html.diff_html("Bern sind", "Bern / sind") == "Bern <ins>/ </ins>sind"
     assert review_html.diff_html("dic", "die") == "di<del>c</del><ins>e</ins>"
     assert review_html.diff_html("<a>", "<b>") == "&lt;<del>a</del><ins>b</ins>&gt;"
+
+
+# ── a Claude model reads the same pages (Fable on Cyro, 1.12.2026) ──────────
+
+class _Stream:
+    def __init__(self, msg):
+        self.msg = msg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self.msg
+
+
+class _ClaudeClient:
+    """Anthropic's messages API: two lines a page, the request kept."""
+
+    def __init__(self, answer='{"lines": ["Item die von", "Bern / sind"]}', stop="end_turn"):
+        self.bodies, self.answer, self.stop = [], answer, stop
+        self.messages = SimpleNamespace(stream=self._stream)
+
+    def _stream(self, **body):
+        self.bodies.append(body)
+        text = [SimpleNamespace(type="thinking", thinking=""),
+                SimpleNamespace(type="text", text=self.answer)] if self.answer else []
+        return _Stream(SimpleNamespace(
+            content=text, stop_reason=self.stop, model=body["model"],
+            usage=SimpleNamespace(input_tokens=2000, output_tokens=1000)))
+
+
+def _claude_world(monkeypatch, tmp_path, **kw):
+    import anthropic
+    import external_atr
+
+    _, posted = _fake_world(monkeypatch, tmp_path)
+    claude = _ClaudeClient(**kw)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: claude)
+    monkeypatch.setattr(external_atr, "_image_b64", lambda p: ("AAAA", "image/jpeg"))
+    return claude, posted
+
+
+def test_a_claude_model_reads_at_anthropics_api_priced_as_itself(tmp_path, monkeypatch):
+    claude, posted = _claude_world(monkeypatch, tmp_path)
+    assert ep.run(_args(tmp_path, external_model="claude-fable-5-2")) == 0
+    body = claude.bodies[0]
+    assert body["output_config"]["format"]["schema"]["additionalProperties"] is False
+    assert body["output_config"]["effort"] == "low", "the step's thinking level is Claude's effort"
+    assert "thinking" not in body and "fallbacks" not in body
+    assert [c["type"] for c in body["messages"][0]["content"]] == ["image", "text"]
+    assert "1: " in body["messages"][0]["content"][1]["text"]
+    report = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert report["spend"]["usd_in_per_m"] == 8.0 and report["spend"]["usd_out_per_m"] == 40.0
+    assert report["spend"]["usd"] == round(3 * (2000 * 8 + 1000 * 40) / 1e6, 4)
+    rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
+    assert rec["lines"] == ["Item die von", "Bern / sind"] and rec["finish_reason"] == "stop"
+    assert rec["served_by"] == "claude-fable-5-2" and not rec["problem"]
+
+
+def test_a_refused_page_is_a_problem_and_never_posted(tmp_path, monkeypatch):
+    claude, posted = _claude_world(monkeypatch, tmp_path, answer="", stop="refusal")
+    ep.run(_args(tmp_path, external_model="claude-fable-5-2", upload=True))
+    assert not posted
+    rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
+    assert rec["problem"] == "not JSON" and rec["finish_reason"] == "refusal"
+
+
+def test_an_effort_claude_does_not_know_is_refused(tmp_path, monkeypatch):
+    _claude_world(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit, match="no effort"):
+        ep.run(_args(tmp_path, external_model="claude-fable-5-2", external_reasoning="minimal"))
+
+
+def test_prices_follow_the_model_unless_given():
+    assert ep.prices("gemini-4-carbon", None, None) == (ep.DEFAULT_USD_IN, ep.DEFAULT_USD_OUT)
+    assert ep.prices("claude-fable-5-2", None, None) == (8.0, 40.0)
+    assert ep.prices("claude-fable-5-2", 1.0, None) == (1.0, 40.0)
+
+
+def test_a_second_model_is_given_the_recognition_not_the_first_models_reading():
+    """Cyro p55–66 carried a Carbon version on top of kraken's when Fable came."""
+    versions = [{"tsId": 3, "toolName": "agentic_historian external", "url": "carbon"},
+                {"tsId": 2, "toolName": "agentic_historian ruemlang", "url": "kraken"},
+                {"tsId": 1, "toolName": "TrHtr recognition", "url": "htr"}]
+    assert ep.base_version(versions)["tsId"] == 2
+    assert ep.base_version(versions[:1]) is None
+    assert ep.base_version([]) is None
+
+
+def test_a_page_with_an_earlier_external_reading_is_read_but_not_overwritten(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    hist = tp.transcript_history(None, 0, 0)
+    for n in (2, 3):
+        hist[n] = [{"tsId": 50 + n, "status": "IN_PROGRESS", "transcribed_lines": 2,
+                    "url": "u1", "toolName": ep.TOOL_NAME}] + hist[n]
+    ep.run(_args(tmp_path, pages="2-3", upload=True))
+    rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
+    assert rec["machine_ts"] == 0, "built on the recognition below the earlier reading"
+    assert not posted, "the earlier reading is newer than the version read"

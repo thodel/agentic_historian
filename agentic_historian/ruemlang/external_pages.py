@@ -49,6 +49,14 @@ TOOL_NAME = "agentic_historian external"
 #: Gemini 4 Carbon (and Argon) from 1.12.2026, 2/10 before: USD per million tokens.
 DEFAULT_USD_IN = 4.0
 DEFAULT_USD_OUT = 20.0
+#: USD per million tokens (in, out) for a model other than Gemini 4 at the
+#: December prices above; ``--usd-in``/``--usd-out`` override. Claude's thinking
+#: is billed as output, and Claude always thinks.
+PRICES = {
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+}
 LINES_SCHEMA = {
     "type": "object",
     "properties": {"lines": {"type": "array", "items": {"type": "string"}},
@@ -66,6 +74,18 @@ PRINT_MAX_CHARS = 6000
 
 #: The rule the random pages are drawn by, recorded in ``sample.json``.
 RANDOM_RULE = "machine-only"
+
+
+def base_version(versions: list[dict]) -> Optional[dict]:
+    """The version a random page's prompt is built on: the newest one that is
+    not an earlier reading of this step.
+
+    Cyro, 1.12.2026: pages 55–66 already carried a Carbon reading when Fable
+    was to read them, and a second model must be given the recognition, not
+    the first model's answer. ``versions`` is newest first.
+    """
+    return next((v for v in versions if not (v.get("toolName") or "").startswith(TOOL_NAME)),
+                None)
 
 
 def machine_only(versions: list[dict]) -> bool:
@@ -266,12 +286,63 @@ class Spend:
 
 # ── one call ─────────────────────────────────────────────────────────────────
 
+def prices(model: str, usd_in: Optional[float], usd_out: Optional[float]) -> tuple[float, float]:
+    """What a million tokens in and out cost for ``model``, unless given."""
+    d_in, d_out = PRICES.get(model, (DEFAULT_USD_IN, DEFAULT_USD_OUT))
+    return (d_in if usd_in is None else usd_in), (d_out if usd_out is None else usd_out)
+
+
+#: The lines schema as Anthropic's structured outputs take it: every object
+#: closed. Gemini's strict mode takes the same schema without it.
+CLAUDE_LINES_SCHEMA = {**LINES_SCHEMA, "additionalProperties": False}
+
+
+def read_page_claude(client, model: str, image: Path, prompt: str, *, max_tokens: int,
+                     reasoning: str) -> dict:
+    """One page at Anthropic's API (``claude-…``), JSON lines out.
+
+    The same record as :func:`read_page`. Thinking cannot be switched off on
+    these models; ``reasoning`` becomes the effort. Streamed, so a high
+    ceiling does not run into the SDK's limit for non-streaming requests; the
+    SDK retries 429, 5xx and lost connections (the client's ``max_retries``).
+    No server-side fallback on a refusal: a page read by another model under
+    this one's name would falsify the comparison — it comes back empty with
+    ``finish_reason`` ``refusal`` and is recorded as a problem.
+    """
+    import external_atr
+
+    data, media = external_atr._image_b64(Path(image))
+    output_config: dict = {"format": {"type": "json_schema", "schema": CLAUDE_LINES_SCHEMA}}
+    if reasoning:
+        output_config["effort"] = reasoning
+    started = time.monotonic()
+    with client.messages.stream(
+            model=model, max_tokens=max_tokens, output_config=output_config,
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": media, "data": data}},
+                {"type": "text", "text": prompt}]}]) as stream:
+        answer = stream.get_final_message()
+    usage = answer.usage
+    stop = str(answer.stop_reason or "")
+    return {"content": "".join(b.text for b in answer.content if getattr(b, "type", "") == "text"),
+            # Gemini's word for a natural end, so the run's check stays one rule
+            "finish_reason": "stop" if stop in ("end_turn", "stop_sequence") else stop,
+            "prompt_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+            "completion_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+            "timing_ms": int((time.monotonic() - started) * 1000),
+            "served_by": str(getattr(answer, "model", "") or model)}
+
+
 def read_page(client, model: str, image: Path, prompt: str, *, max_tokens: int,
               reasoning: str, retries: int = 3) -> dict:
-    """One page through an OpenAI-compatible chat API, JSON lines out."""
-    from openai import APIConnectionError, APIStatusError, RateLimitError
-
+    """One page through an OpenAI-compatible chat API, JSON lines out
+    (``claude-…`` ids: :func:`read_page_claude`)."""
     import external_atr
+
+    if external_atr.is_claude(model):
+        return read_page_claude(client, model, image, prompt, max_tokens=max_tokens,
+                                reasoning=reasoning)
+    from openai import APIConnectionError, APIStatusError, RateLimitError
 
     body = {
         "model": model, "max_tokens": max_tokens,
@@ -416,7 +487,12 @@ def run(args) -> int:
     template, digest = external_atr.load_prompt(prompt_name)
     reasoning = (config.GEMINI_REASONING if args.external_reasoning is None
                  else args.external_reasoning).strip()
-    spend = Spend(usd_in=args.usd_in, usd_out=args.usd_out, max_usd=args.max_usd)
+    usd_in, usd_out = prices(model, args.usd_in, args.usd_out)
+    spend = Spend(usd_in=usd_in, usd_out=usd_out, max_usd=args.max_usd)
+    claude = external_atr.is_claude(model)
+    if claude and reasoning and reasoning not in external_atr.CLAUDE_EFFORT:
+        raise SystemExit(f"external: reasoning {reasoning!r} is no effort for {model} "
+                         f"(one of {', '.join(external_atr.CLAUDE_EFFORT)})")
     reference = None
     if "{print_passage}" in template:
         from ruemlang import textalign
@@ -465,8 +541,14 @@ def run(args) -> int:
     print(pf.line)
     if pf.refused:
         return 2
-    client = OpenAI(base_url=config.GEMINI_BASE_URL, api_key=config.GEMINI_API_KEY,
-                    timeout=config.GEMINI_TIMEOUT_S)
+    if claude:
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY, max_retries=2,
+                                     timeout=config.ANTHROPIC_TIMEOUT_S)
+    else:
+        client = OpenAI(base_url=config.GEMINI_BASE_URL, api_key=config.GEMINI_API_KEY,
+                        timeout=config.GEMINI_TIMEOUT_S)
     # Pages already read count towards the spend, so a resumed run keeps its cap.
     for kind in ("eval", "random"):
         for nr in sample[kind]:
@@ -478,7 +560,7 @@ def run(args) -> int:
     def fetch_texts(kind: str, nr: int) -> bool:
         p, d = by_nr[nr], _page_dir(root, docid, nr)
         versions = history.get(nr, [])
-        src = tp.first_text_version(versions) if kind == "eval" else (versions[0] if versions else None)
+        src = tp.first_text_version(versions) if kind == "eval" else base_version(versions)
         if not src or not src.get("url"):
             return False
         if not (d / "machine.xml").exists():
@@ -671,8 +753,10 @@ def add_parser(sub) -> None:
     e.add_argument("--limit", type=int, default=None, help="read only the first N sampled pages")
     e.add_argument("--workers", type=int, default=4)
     e.add_argument("--max-tokens", type=int, default=16384)
-    e.add_argument("--usd-in", type=float, default=DEFAULT_USD_IN)
-    e.add_argument("--usd-out", type=float, default=DEFAULT_USD_OUT)
+    e.add_argument("--usd-in", type=float, default=None,
+                   help="USD per million input tokens (default: the model's, see PRICES)")
+    e.add_argument("--usd-out", type=float, default=None,
+                   help="USD per million output tokens, thinking included")
     e.add_argument("--max-usd", type=float, default=5.0, help="per document")
     e.add_argument("--title-prefix", default="A_V_14")
     e.add_argument("--pages", default=None,

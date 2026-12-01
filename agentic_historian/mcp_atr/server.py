@@ -1525,6 +1525,10 @@ def build_server(provider=None, auth_settings=None):
           started from), 40 untouched pages read and, with ``upload=true``,
           posted as new IN_PROGRESS versions. Tokens and USD per page, a cap per
           document; ``limit`` reads only the first N sampled pages (a smoke run).
+          ``claude-…`` ids (e.g. ``claude-fable-5-2``) are read at Anthropic's
+          API (`ANTHROPIC_API_KEY`), priced as themselves; a page that already
+          carries an external reading is read from the recognition below it
+          and is not overwritten.
 
         Readers: A line VLM, B TrOCR, C page VLM (defaults: the Rümlang set),
         D ``extra_model`` (a kraken model trained on the volume).
