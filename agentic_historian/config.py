@@ -306,6 +306,15 @@ GEMINI_TIMEOUT_S = float(_get("GEMINI_TIMEOUT_S", "180"))
 # ceiling, so something else had spent it. Transcribing what is on a page is not
 # a reasoning task. Empty = send nothing and let the model's own default stand.
 GEMINI_REASONING = _get("GEMINI_REASONING", "low")
+# ── Claude models, read at Anthropic's own API with Anthropic's SDK ──────────
+# `external_atr` sends every model id that starts with `claude-` here and every
+# other id to GEMINI_BASE_URL, so one run can compare a Gemini and a Claude
+# reading of the same page. Empty key = no Claude reader. The same rule as
+# above: NEVER on a command line. GEMINI_MAX_TOKENS and GEMINI_REASONING apply
+# to both (the run's ceiling and thinking level, not Gemini's own).
+ANTHROPIC_API_KEY = _get("ANTHROPIC_API_KEY", "")
+# Claude always thinks before it answers, so a page takes longer than at Gemini.
+ANTHROPIC_TIMEOUT_S = float(_get("ANTHROPIC_TIMEOUT_S", "600"))
 
 # The edition's correspondence data: data/letters of a GITHUB_TEXT_REPO
 # checkout, one TEI file per letter whose correspDesc names the sender with a
