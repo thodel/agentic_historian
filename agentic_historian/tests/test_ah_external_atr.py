@@ -496,3 +496,193 @@ def test_the_finish_reason_is_recorded(monkeypatch, tmp_path):
     blank = read(img, "gemini-3.8-flash")
     assert blank.text == "" and blank.finish_reason == "content_filter"
     assert read(img, "gemini-4-argon").finish_reason == "stop"
+
+
+# ── Claude models, read at Anthropic's own API ───────────────────────────────
+#
+# A `claude-…` id goes to Anthropic's SDK, every other id to GEMINI_BASE_URL.
+# The record must be the same as for a Gemini reading, or the two cannot be
+# compared; and a refusal must not be rescued by another model, or the reading
+# would carry the wrong model's name.
+
+class _Stream:
+    def __init__(self, message):
+        self.message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get_final_message(self):
+        return self.message
+
+
+def _claude(monkeypatch, answers, sent=None):
+    """A fake Anthropic client answering ``(text, stop_reason, out_tokens)``."""
+    from types import SimpleNamespace
+
+    import anthropic
+    answers = iter(answers)
+
+    def stream(**body):
+        if sent is not None:
+            sent.append(body)
+        text, stop, n = next(answers)
+        blocks = [SimpleNamespace(type="thinking", thinking="")]
+        if text:
+            blocks.append(SimpleNamespace(type="text", text=text))
+        return _Stream(SimpleNamespace(
+            content=blocks, stop_reason=stop,
+            usage=SimpleNamespace(input_tokens=1500, output_tokens=n)))
+
+    client = SimpleNamespace(messages=SimpleNamespace(stream=stream))
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "k")
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: client)
+
+
+def _page(tmp_path):
+    img = tmp_path / "p.jpg"
+    img.write_bytes(b"\xff\xd8\xff")
+    return img
+
+
+def test_claude_ids_are_recognised():
+    assert ex.is_claude("claude-fable-5-2")
+    assert not ex.is_claude("gemini-4-carbon")
+
+
+def test_without_an_anthropic_key_a_claude_run_refuses_before_any_call(monkeypatch):
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "")
+
+    with pytest.raises(RuntimeError) as exc:
+        ex.external_recogniser(["claude-fable-5-2"])
+
+    assert "ANTHROPIC_API_KEY" in str(exc.value)
+    assert "ps" in str(exc.value)
+
+
+@pytest.mark.parametrize("level", ["none", "minimal"])
+def test_claude_refuses_a_level_it_has_no_counterpart_for(monkeypatch, level):
+    """Claude always thinks: "none" would be silently something else."""
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "k")
+
+    with pytest.raises(ValueError):
+        ex.anthropic_recogniser(reasoning=level)
+
+
+def test_a_claude_reading_carries_the_same_record(monkeypatch, tmp_path):
+    sent = []
+    _claude(monkeypatch, [("Item der Thurm", "end_turn", 900)], sent)
+    read = ex.external_recogniser(["claude-fable-5-2"], prompt="bern_1528.md",
+                                  reasoning="low", max_tokens=8192)
+
+    r = read(_page(tmp_path), "claude-fable-5-2")
+
+    body = sent[0]
+    assert body["model"] == "claude-fable-5-2"
+    assert body["max_tokens"] == 8192
+    assert body["output_config"] == {"effort": "low"}
+    image, prompt = body["messages"][0]["content"]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/jpeg"
+    assert prompt["type"] == "text" and prompt["text"]
+    assert "fallbacks" not in body            # a measurement: no other model
+    assert r.text == "Item der Thurm"          # thinking blocks are not text
+    assert not r.truncated and r.finish_reason == "end_turn"
+    assert (r.prompt_tokens, r.completion_tokens) == (1500, 900)
+    assert r.service_version.startswith("claude-fable-5-2@prompt-")
+    assert r.service_version.endswith("+think-low")
+    assert r.lines == []
+
+
+def test_a_cut_off_or_refused_claude_page_says_so(monkeypatch, tmp_path):
+    _claude(monkeypatch, [("Item der", "max_tokens", 8192), ("", "refusal", 0)])
+    read = ex.anthropic_recogniser(reasoning="low", max_tokens=8192)
+
+    cut = read(_page(tmp_path), "claude-fable-5-2")
+    refused = read(_page(tmp_path), "claude-fable-5-2")
+
+    assert cut.truncated and cut.finish_reason == "max_tokens"
+    assert refused.text == "" and refused.finish_reason == "refusal"
+    assert read.spend.calls == 2
+
+
+def test_both_backends_declare_the_same_settings(monkeypatch):
+    """`is_complete` re-opens a cut-off page when the settings change; a Claude
+    page must not look changed merely because another backend read it."""
+    monkeypatch.setattr(ex.config, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "k")
+    import anthropic
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: object())
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: object())
+
+    a = ex.openai_recogniser(reasoning="low", max_tokens=8192).settings
+    b = ex.anthropic_recogniser(reasoning="low", max_tokens=8192).settings
+
+    assert a == b == "prompt-092fb6b0+think-low|max8192"
+
+
+def test_a_run_needs_only_the_key_of_the_models_it_reads(monkeypatch):
+    monkeypatch.setattr(ex.config, "GEMINI_API_KEY", "")
+    _claude(monkeypatch, [])
+    assert ex.external_recogniser(["claude-fable-5-2"]) is not None
+
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "")
+    monkeypatch.setattr(ex.config, "GEMINI_API_KEY", "k")
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: object())
+    assert ex.external_recogniser(["gemini-4-carbon"]) is not None
+
+
+def test_a_mixed_run_reads_each_model_at_its_own_api(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import openai
+    _claude(monkeypatch, [("claude text", "end_turn", 5)])
+
+    def create(**body):
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="gemini text"),
+                                     finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=3))
+    monkeypatch.setattr(ex.config, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    read = ex.external_recogniser(["gemini-4-carbon", "claude-fable-5-2"],
+                                  prompt="bern_1528.md", reasoning="low")
+
+    assert read(_page(tmp_path), "gemini-4-carbon").text == "gemini text"
+    assert read(_page(tmp_path), "claude-fable-5-2").text == "claude text"
+    assert read.spend.calls == 2              # one tally for the whole run
+
+
+def test_a_claude_preflight_asks_anthropic(monkeypatch):
+    from types import SimpleNamespace
+
+    import anthropic
+
+    class Missing(Exception):
+        pass
+
+    def retrieve(model):
+        if model != "claude-fable-5-2":
+            raise Missing(model)
+        return SimpleNamespace(id=model)
+    monkeypatch.setattr(anthropic, "NotFoundError", Missing)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(
+        models=SimpleNamespace(retrieve=retrieve)))
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "k")
+
+    ok = ex.preflight("claude-fable-5-2")
+    typo = ex.preflight("claude-fabel-5-2")
+
+    assert ok.listed and "api.anthropic.com" in ok.line
+    assert typo.refused and "api.anthropic.com" in typo.line
+
+
+def test_a_claude_preflight_without_a_key_is_a_refusal(monkeypatch):
+    monkeypatch.setattr(ex.config, "ANTHROPIC_API_KEY", "")
+
+    assert ex.preflight("claude-fable-5-2").refused

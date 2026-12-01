@@ -474,8 +474,8 @@ def atr_batch(args: argparse.Namespace) -> int:
         import external_atr
 
         try:
-            recognise = external_atr.openai_recogniser(
-                prompt=args.prompt, structured=args.structured,
+            recognise = external_atr.external_recogniser(
+                models, prompt=args.prompt, structured=args.structured,
                 reasoning=getattr(args, "reasoning", None))
         except (RuntimeError, ValueError, FileNotFoundError) as exc:
             print(f"Error: {exc}", file=sys.stderr)

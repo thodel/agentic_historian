@@ -556,7 +556,8 @@ def build_server(provider=None, auth_settings=None):
         gives the number asked for (#531).
 
         ``via="external"`` reads through an OpenAI-compatible API
-        (`GEMINI_BASE_URL`) instead of the gateway, with the versioned
+        (`GEMINI_BASE_URL`; model ids starting with ``claude-`` at Anthropic's
+        API, `ANTHROPIC_API_KEY`) instead of the gateway, with the versioned
         ``prompt`` whose digest is recorded on every page, and optionally
         ``structured`` for a diplomatic/normalised pair. It returns page text and
         **no line geometry** — there are no polygons in a chat completion — so
@@ -1544,7 +1545,8 @@ def build_server(provider=None, auth_settings=None):
         alone, without the segmentation's losses.
 
         **External readers** (eval only, #747): ``external_model`` names one or
-        more model ids at the external API (`GEMINI_BASE_URL`), comma-separated,
+        more model ids at the external API (`GEMINI_BASE_URL`; ids starting
+        with ``claude-`` at Anthropic's API), comma-separated,
         e.g. ``"gemini-3.8-flash,gemini-4-argon"`` — columns G (or G1, G2 …).
         They read the page image and return page text without geometry, so G
         has page CER, and line CER only where its line count equals the GT's.

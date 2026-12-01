@@ -15,6 +15,9 @@ python-dotenv>=1.0.0
 # requirements-dev.txt only, which is why CI was green while the batch died on tei
 # at its first real run. See the deployment-imports CI job.
 openai>=1.40.0
+# external_atr reads `claude-…` model ids with Anthropic's SDK (imported where it
+# is used, so the package imports without it).
+anthropic>=2.0.0
 tenacity>=8.2.0
 # Ingest converts archival TIFF to a JPEG working copy (utils/images.py), and
 # service/kraken_service.py + agent_a/dual_pipeline.py have imported PIL from

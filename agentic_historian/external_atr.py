@@ -29,6 +29,12 @@ writes as ``gateway_version``) and the prompt itself is a versioned file.
 run against a metered API that cannot say what it spent is a run nobody can
 authorise a second time.
 
+**Claude models go to Anthropic's own API.** A model id that starts with
+``claude-`` is read with Anthropic's SDK (``ANTHROPIC_API_KEY``), not through an
+OpenAI-compatible shim; :func:`external_recogniser` picks the backend per model,
+so one run can read a page with a Gemini and a Claude model side by side. The
+record is the same: prompt digest, thinking level, truncation, tokens.
+
 **What it cannot do.** It returns page text and no line geometry — there are no
 polygons in a chat completion. So these readings can be compared, published and
 read, but they cannot feed `pagexml-hf` or train a line model: that needs the
@@ -63,6 +69,15 @@ DEFAULT_PROMPT = "lassberg_atr.md"
 #: takes — so this list only catches a typo before a run starts rather than after
 #: the first page. An empty value sends the parameter at all.
 REASONING_LEVELS = ("none", "minimal", "low", "medium", "high")
+
+#: The same levels as Claude's ``effort``. Claude models always think, so
+#: "none" and "minimal" have nothing to map onto and are refused, not rounded.
+CLAUDE_EFFORT = ("low", "medium", "high")
+
+
+def is_claude(model: str) -> bool:
+    """A model id read at Anthropic's API rather than at ``GEMINI_BASE_URL``."""
+    return model.startswith("claude-")
 
 #: The JSON the structured mode asks for. Two fields, because the prompt's last
 #: rule — "Expansions go into the normalized field only" — needs a normalized
@@ -148,15 +163,20 @@ def load_prompt(name: str = DEFAULT_PROMPT) -> tuple[str, str]:
     return text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
-def _image_url(path: Path) -> str:
-    """The page as a data URI. The batch hands this a working copy — about
-    1.5 MB — and never the 25 MB original."""
+def _image_b64(path: Path) -> tuple[str, str]:
+    """``(base64 data, media type)`` of a page. The batch hands this a working
+    copy — about 1.5 MB — and never the 25 MB original."""
     import base64
 
     suffix = path.suffix.lower()
     kind = {".png": "png", ".tif": "tiff", ".tiff": "tiff"}.get(suffix, "jpeg")
-    data = base64.b64encode(path.read_bytes()).decode("ascii")
-    return f"data:image/{kind};base64,{data}"
+    return base64.b64encode(path.read_bytes()).decode("ascii"), f"image/{kind}"
+
+
+def _image_url(path: Path) -> str:
+    """The page as a data URI."""
+    data, media = _image_b64(path)
+    return f"data:{media};base64,{data}"
 
 
 def _answer(message, structured: bool) -> tuple[str, str]:
@@ -197,6 +217,7 @@ class Preflight:
     model: str
     listed: Optional[bool]        # None = the API could not be asked
     detail: str = ""
+    where: str = ""               # the API asked; GEMINI_BASE_URL when empty
 
     @property
     def refused(self) -> bool:
@@ -205,11 +226,11 @@ class Preflight:
     @property
     def line(self) -> str:
         if self.listed:
-            return f"  ok {self.model}: listed at {config.GEMINI_BASE_URL}"
+            return f"  ok {self.model}: listed at {self.where or config.GEMINI_BASE_URL}"
         if self.listed is None:
             return (f"  ?  {self.model}: could not ask "
-                    f"{config.GEMINI_BASE_URL} ({self.detail}) — trying anyway")
-        return (f"  NO {self.model}: not listed at {config.GEMINI_BASE_URL}"
+                    f"{self.where or config.GEMINI_BASE_URL} ({self.detail}) — trying anyway")
+        return (f"  NO {self.model}: not listed at {self.where or config.GEMINI_BASE_URL}"
                 + (f" (have: {self.detail})" if self.detail else "")
                 + " — every page would take the same 404")
 
@@ -217,6 +238,8 @@ class Preflight:
 def preflight(model: str, *, base_url: Optional[str] = None,
               api_key: Optional[str] = None) -> Preflight:
     """Ask the API whether it serves this model id. No page is sent."""
+    if is_claude(model):
+        return _claude_preflight(model, api_key=api_key)
     from openai import OpenAI
 
     key = api_key or config.GEMINI_API_KEY
@@ -368,4 +391,154 @@ def openai_recogniser(*, base_url: Optional[str] = None,
     _recognise.settings = settings            # type: ignore[attr-defined]
     _recognise.spend = tally                  # type: ignore[attr-defined]
     _recognise.close = lambda: logger.info(f"[external] spent {tally}")  # type: ignore[attr-defined]
+    return _recognise
+
+
+ANTHROPIC_API = "api.anthropic.com"
+
+
+def _claude_preflight(model: str, *, api_key: Optional[str] = None) -> Preflight:
+    """The same question for a Claude model id, through Anthropic's models route."""
+    import anthropic
+
+    key = api_key or config.ANTHROPIC_API_KEY
+    if not key:
+        return Preflight(model, False, "no ANTHROPIC_API_KEY", ANTHROPIC_API)
+    try:
+        anthropic.Anthropic(api_key=key, timeout=30, max_retries=0).models.retrieve(model)
+    except anthropic.NotFoundError:
+        return Preflight(model, False, "", ANTHROPIC_API)
+    except Exception as exc:          # noqa: BLE001 — a probe is never fatal
+        return Preflight(model, None, f"{type(exc).__name__}: {exc}", ANTHROPIC_API)
+    return Preflight(model, True, "", ANTHROPIC_API)
+
+
+def anthropic_recogniser(*, api_key: Optional[str] = None,
+                         prompt: str = DEFAULT_PROMPT,
+                         max_tokens: Optional[int] = None,
+                         structured: bool = False,
+                         reasoning: Optional[str] = None,
+                         timeout: Optional[float] = None,
+                         retries: int = 3,
+                         spend: Optional[Spend] = None):
+    """A recogniser for ``claude-…`` model ids, with Anthropic's SDK.
+
+    Same prompt, same ceiling, same record as :func:`openai_recogniser`; the
+    thinking level becomes Claude's ``effort``. The SDK retries 429, 5xx and
+    lost connections itself (``retries`` attempts in all) and never a 4xx.
+
+    No server-side fallback to another model on a refusal: this is a
+    measurement, and a page read by another model under this one's name would
+    falsify it. A refused page comes back empty with ``finish_reason=refusal``.
+    The request is streamed, so a raised ceiling cannot run into the SDK's
+    limit on long non-streaming requests.
+    """
+    import anthropic
+
+    key = api_key or config.ANTHROPIC_API_KEY
+    if not key:
+        raise RuntimeError(
+            "no API key for claude-… models — set ANTHROPIC_API_KEY in "
+            ".env.gpustack. Never on the command line: argv is in `ps` and in "
+            "the shell history")
+    if structured:
+        raise ValueError("structured readings are not implemented for claude-… "
+                         "models; run them without it")
+    text, digest = load_prompt(prompt)
+    budget = int(max_tokens if max_tokens is not None
+                 else config.GEMINI_MAX_TOKENS)
+    effort = (config.GEMINI_REASONING if reasoning is None else reasoning).strip()
+    if effort and effort not in CLAUDE_EFFORT:
+        raise ValueError(
+            f"reasoning {effort!r} has no counterpart for claude-… models, "
+            f"which always think — use one of {', '.join(CLAUDE_EFFORT)} or "
+            f"'' for the model's own default")
+    client = anthropic.Anthropic(
+        api_key=key, max_retries=max(0, retries - 1),
+        timeout=timeout if timeout is not None else config.ANTHROPIC_TIMEOUT_S)
+    tally = spend if spend is not None else Spend()
+    # The same string as openai_recogniser's, so `atr_batch.is_complete` treats
+    # a cut-off Claude page exactly like a cut-off Gemini page.
+    settings = (f"prompt-{digest}"
+                + (f"+think-{effort}" if effort else "+think-default")
+                + f"|max{budget}")
+    logger.info(f"[external] {ANTHROPIC_API}  prompt {prompt} @{digest}  "
+                f"max_tokens {budget}  effort {effort or 'default'}")
+
+    def _recognise(image: Path, model: str) -> Reading:
+        data, media = _image_b64(Path(image))
+        body = {
+            "model": model,
+            "max_tokens": budget,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image",
+                     "source": {"type": "base64", "media_type": media,
+                                "data": data}},
+                    {"type": "text", "text": text},
+                ],
+            }],
+        }
+        if effort:
+            body["output_config"] = {"effort": effort}
+        started = time.monotonic()
+        with client.messages.stream(**body) as stream:
+            answer = stream.get_final_message()
+        stop = str(answer.stop_reason or "")
+        out = "".join(b.text for b in answer.content
+                      if getattr(b, "type", "") == "text").strip()
+        usage = answer.usage
+        reading = Reading(
+            text=out, engine="external",
+            timing_ms=int((time.monotonic() - started) * 1000),
+            truncated=(stop == "max_tokens"),
+            service_version=f"{model}@prompt-{digest}"
+                            + (f"+think-{effort}" if effort else ""),
+            prompt_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+            completion_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            finish_reason=stop,
+            settings=settings)
+        if not out:
+            logger.warning(f"[external] {Path(image).name}: empty answer "
+                           f"(stop_reason={stop or '?'}, "
+                           f"{reading.completion_tokens} output tokens)")
+        if reading.truncated:
+            logger.warning(
+                f"[external] {Path(image).name} hit the {budget}-token ceiling "
+                f"(thinking counts against it) — raise GEMINI_MAX_TOKENS")
+        tally.add(reading)
+        return reading
+
+    _recognise.settings = settings            # type: ignore[attr-defined]
+    _recognise.spend = tally                  # type: ignore[attr-defined]
+    _recognise.close = lambda: logger.info(f"[external] spent {tally}")  # type: ignore[attr-defined]
+    return _recognise
+
+
+def external_recogniser(models, **kw):
+    """The recogniser for a run's models: ``claude-…`` ids at Anthropic's API,
+    every other id at ``GEMINI_BASE_URL``.
+
+    A backend is built only when one of the models needs it, so a Claude-only
+    run needs no Gemini key and the reverse — and a missing key still refuses
+    before the first page. Both backends share one :class:`Spend`.
+    """
+    models = list(models)
+    claude = any(is_claude(m) for m in models)
+    other = any(not is_claude(m) for m in models) or not claude
+    kw.setdefault("spend", Spend())
+    read_claude = anthropic_recogniser(**kw) if claude else None
+    read_other = openai_recogniser(**kw) if other else None
+    if read_other is None:
+        return read_claude
+    if read_claude is None:
+        return read_other
+
+    def _recognise(image: Path, model: str) -> Reading:
+        return (read_claude if is_claude(model) else read_other)(image, model)
+
+    _recognise.settings = read_other.settings      # type: ignore[attr-defined]
+    _recognise.spend = kw["spend"]                 # type: ignore[attr-defined]
+    _recognise.close = read_other.close            # type: ignore[attr-defined]
     return _recognise

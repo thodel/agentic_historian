@@ -707,6 +707,7 @@ def server_status(counts: bool = False) -> dict:
                   for p in config.ENV_FILES],
         "gemini_base_url": config.GEMINI_BASE_URL,
         "gemini_api_key": "set" if config.GEMINI_API_KEY else "unset",
+        "anthropic_api_key": "set" if config.ANTHROPIC_API_KEY else "unset",
         "hf_token": "set" if config.HF_TOKEN else "unset",
         "transkribus_user": "set" if config._get("TRANSKRIBUS_USER", "") else "unset",
         "transkribus_pass": "set" if config._get("TRANSKRIBUS_PASS", "") else "unset",
