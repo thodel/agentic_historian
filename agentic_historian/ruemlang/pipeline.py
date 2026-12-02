@@ -1146,8 +1146,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--on-page-lines", action="store_true",
                    help="read on the lines the page's current version draws (kraken models)")
     _adj_args(p); _up_args(p, dry=False); p.set_defaults(func=cmd_run)
-    from ruemlang import external_pages
+    from ruemlang import external_pages, handoff
     external_pages.add_parser(sub)
+    handoff.add_parser(sub)
     return ap
 
 
