@@ -64,7 +64,8 @@ TRAIN_JOB_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.:-]{1,80}$")
 
 TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
-PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff")
+PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff",
+                  "seg-fetch", "seg-upload")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -253,6 +254,15 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
         if step not in ("eval", "run"):
             raise JobError("on_page_lines belongs to step eval or run")
         argv.append("--on-page-lines")
+    if step in ("seg-fetch", "seg-upload"):
+        # Segmentations made elsewhere (Cyro, 2.12.2026): images out, lines in.
+        argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc")]
+        p = _pages(pages)
+        if p and step == "seg-fetch":
+            argv += ["--pages", p]
+        if step == "seg-upload" and upload:
+            argv.append("--upload")
+        return argv
     if step == "handoff":
         # The run's page folders to the private handoff dataset (1.12.2026:
         # Fable read through the subscription, in a session without tei).
@@ -353,7 +363,7 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
 
 def pipeline_job(step: str, run: str, **kw) -> dict:
     argv = pipeline_argv(step, run, **kw)
-    posts = step in ("run", "upload", "external") and kw.get("upload")
+    posts = step in ("run", "upload", "external", "seg-upload") and kw.get("upload")
     return {"ok": True, "step": step, "run_dir": str(Path(config.VLM_TEST_ROOT) / run),
             "posts_to_transkribus": bool(posts),
             **jobs.start_and_peek(f"transkribus-{step}", argv)}

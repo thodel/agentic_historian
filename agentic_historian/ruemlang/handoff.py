@@ -23,7 +23,7 @@ from typing import Optional
 HANDOFF_REPO = os.environ.get("HANDOFF_REPO", "dh-unibe/agentic-historian-handoff")
 #: Per page, in this order; the gateway image is the one the external step
 #: sent — the original only where that is missing.
-PAGE_FILES = ("machine.xml", "machine.json", "gt.xml", "reading.json")
+PAGE_FILES = ("machine.xml", "machine.json", "gt.xml", "reading.json", "page.json")
 IMAGES = ("image_gateway.jpg", "image.orig")
 RUN_FILES = ("sample.json", "report.json", "report.md")
 
@@ -43,7 +43,7 @@ def files_to_send(root: Path, pages: Optional[set[int]]) -> list[str]:
         if not d.is_dir() or nr is None or (pages is not None and nr not in pages):
             continue
         img = next((f for f in IMAGES if (d / f).is_file()), None)
-        if img is None or not (d / "machine.xml").is_file():
+        if img is None or not ((d / "machine.xml").is_file() or (d / "page.json").is_file()):
             continue                               # nothing a reader could read
         out += [f"{d.name}/{img}"] + [f"{d.name}/{f}" for f in PAGE_FILES if (d / f).is_file()]
     return out

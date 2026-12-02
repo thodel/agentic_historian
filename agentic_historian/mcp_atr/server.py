@@ -1533,6 +1533,13 @@ def build_server(provider=None, auth_settings=None):
           corrected text, an earlier reading) to the private dataset
           ``dh-unibe/agentic-historian-handoff`` under the run's name, for a
           reader outside tei; ``pages`` narrows, dry run unless ``upload=true``.
+        * ``seg-fetch`` — page images (and size, newest version) of the
+          untranscribed ``pages`` of ``doc`` into the run, for ``handoff`` to a
+          segmenter elsewhere; corrected pages and pages with text are left out.
+        * ``seg-upload`` — ``<run>/<page>/seg/<model>.json`` from the handoff
+          dataset as PAGE XML with empty lines, one IN_PROGRESS version per
+          model (tool name ``agentic_historian seg <model>``); never on
+          DONE/FINAL or pages with text; dry run unless ``upload=true``.
 
         Readers: A line VLM, B TrOCR, C page VLM (defaults: the Rümlang set),
         D ``extra_model`` (a kraken model trained on the volume).
