@@ -468,12 +468,7 @@ def _texts(xml: str) -> list[str]:
 
 def run(args) -> int:
     """``pipeline.py external``: sample, read, score, build, and post if asked."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    from openai import OpenAI
-
     import external_atr
-    from ruemlang import pagexml
     from ruemlang import pipeline as pl
     from ruemlang import transkribus_pages as tp
 
@@ -501,15 +496,58 @@ def run(args) -> int:
         print(f"print: {ref_file.name} ({len(reference.text):,} chars) — the located passage "
               f"goes into every prompt")
 
-    ts = pl._login()
-    pages = tp.pages_of_document(ts, colid, docid)
-    by_nr = {p.page_nr: p for p in pages}
-    title = pages[0].doc_title if pages else ""
+    if args.offline:
+        # Transkribus offline (3.12.2026): read the page folders already in the
+        # run (``handoff --pull``), each with page.json, an image and the
+        # machine.xml whose lines are read. Nothing is fetched, nothing posted.
+        if args.upload:
+            raise SystemExit("external --offline posts nothing: upload when Transkribus is back")
+        ts, history = None, {}
+        pages = offline_pages(root, docid)
+        by_nr = {p.page_nr: p for p in pages}
+        title = pages[0].doc_title if pages else ""
+        wanted = pl._page_selection(args.pages)
+        ready = sorted(p.page_nr for p in pages if wanted is None or p.page_nr in wanted)
+        sample = {"eval": [], "random": ready, "eval_pool": 0, "random_pool": len(ready),
+                  "seed": args.seed, "rule": "offline, page folders in the run",
+                  "doc": docid, "title": title}
+    else:
+        ts = pl._login()
+        pages = tp.pages_of_document(ts, colid, docid)
+        by_nr = {p.page_nr: p for p in pages}
+        title = pages[0].doc_title if pages else ""
     if not title.startswith(args.title_prefix):
         raise SystemExit(f"doc {docid} {title!r} does not start with {args.title_prefix!r} — "
                          "the prints and the validation sets are not read here")
-    history = tp.transcript_history(ts, colid, docid)
     sample_path = root / "sample.json"
+    if not args.offline:
+        history = tp.transcript_history(ts, colid, docid)
+        sample = _online_sample(args, root, docid, title, pages, history, sample_path, pl, tp)
+    _save(sample_path, sample)
+    print(f"doc {docid} {title!r}: eval {len(sample['eval'])} of {sample['eval_pool']}, "
+          f"random {len(sample['random'])} of {sample['random_pool']} (seed {sample['seed']})")
+    return _read_and_build(args, root, colid, docid, model, prompt_name, template, digest,
+                           reasoning, spend, reference, ts, pages, by_nr, title, history,
+                           sample, claude)
+
+
+def offline_pages(root: Path, docid: int) -> list:
+    """PageInfo for every page folder of ``docid`` in the run that has page.json,
+    an image and machine.xml."""
+    from ruemlang import transkribus_pages as tp
+
+    out = []
+    for d in sorted(root.glob(f"doc{docid}_p*")):
+        pj = d / "page.json"
+        if not pj.exists() or not (d / "machine.xml").exists():
+            continue
+        if not any((d / f).exists() for f in ("image.orig", "image_gateway.jpg")):
+            continue
+        out.append(tp.PageInfo.from_dict(json.loads(pj.read_text(encoding="utf-8"))))
+    return out
+
+
+def _online_sample(args, root, docid, title, pages, history, sample_path, pl, tp) -> dict:
     fresh = choose_sample(pages, history, eval_n=args.eval_pages, random_n=args.random_pages,
                           seed=args.seed, first_text_version=tp.first_text_version)
     fresh.update({"doc": docid, "title": title})
@@ -533,9 +571,20 @@ def run(args) -> int:
             print(f"--pages: left out (corrected, no lines, or a person's version): {left}")
         sample = {**sample, "eval": [], "random": sorted(wanted & ok),
                   "random_pool": len(wanted), "rule": f"{RANDOM_RULE}, named pages"}
-    _save(sample_path, sample)
-    print(f"doc {docid} {title!r}: eval {len(sample['eval'])} of {sample['eval_pool']}, "
-          f"random {len(sample['random'])} of {sample['random_pool']} (seed {sample['seed']})")
+    return sample
+
+
+def _read_and_build(args, root, colid, docid, model, prompt_name, template, digest, reasoning,
+                    spend, reference, ts, pages, by_nr, title, history, sample, claude) -> int:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from openai import OpenAI
+
+    import external_atr
+    from ruemlang import pagexml
+    from ruemlang import pipeline as pl
+    from ruemlang import transkribus_pages as tp
+
 
     pf = external_atr.preflight(model)
     print(pf.line)
@@ -559,6 +608,8 @@ def run(args) -> int:
 
     def fetch_texts(kind: str, nr: int) -> bool:
         p, d = by_nr[nr], _page_dir(root, docid, nr)
+        if args.offline:
+            return (d / "machine.xml").exists()
         versions = history.get(nr, [])
         src = tp.first_text_version(versions) if kind == "eval" else base_version(versions)
         if not src or not src.get("url"):
@@ -593,7 +644,9 @@ def run(args) -> int:
         if not fetch_texts(kind, nr):
             return None
         img = d / "image.orig"
-        if not img.exists():
+        if not img.exists() and args.offline:
+            img = d / "image_gateway.jpg"
+        elif not img.exists():
             tp.download_image(ts, p, img)
         send, _ = pl._prepare_image(img, d)
         return kind, nr, d, send, _texts((d / "machine.xml").read_text(encoding="utf-8"))
@@ -638,8 +691,10 @@ def run(args) -> int:
                                  "n_lines": len(machine), "usd": usd, "retried": retried,
                                  "extra_text_lines": extra_text_lines(a["content"], len(machine)),
                                  "print": where,
-                                 "machine_ts": json.loads((d / "machine.json").read_text())
-                                 .get("tsId")})
+                                 # offline pages have no Transkribus version yet
+                                 "machine_ts": (json.loads((d / "machine.json").read_text())
+                                                .get("tsId") if (d / "machine.json").exists()
+                                                else None)})
         logger.info(f"[external] p{nr} {kind}: {a['prompt_tokens']}+{a['completion_tokens']} "
                     f"tokens, {usd:.4f} USD — {problem or 'ok'} | total {spend.line()}")
         return {"page": nr}
@@ -765,6 +820,9 @@ def add_parser(sub) -> None:
     e.add_argument("--print-reference", default=None,
                    help="the print's text for a {print_passage} prompt "
                         "(default: docs/ruemlang/druck1528_transkription.txt)")
+    e.add_argument("--offline", action="store_true",
+                   help="read the page folders already in the run (handoff --pull); "
+                        "no Transkribus, nothing posted")
     e.add_argument("--upload", action="store_true",
                    help="post the random pages as new IN_PROGRESS versions")
     e.set_defaults(func=run)

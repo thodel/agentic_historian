@@ -35,7 +35,8 @@ def test_only_what_a_reader_needs_goes_and_the_gateway_image_first(tmp_path):
                      "doc13922519_p0004/image_gateway.jpg", "doc13922519_p0004/machine.xml",
                      "doc13922519_p0004/gt.xml", "doc13922519_p0004/reading.json",
                      "doc13922519_p0055/image.orig", "doc13922519_p0055/machine.xml",
-                     "doc13922519_p0055/machine.json", "doc13922519_p0055/reading.json"]
+                     "doc13922519_p0055/machine.json", "doc13922519_p0055/reading.json",
+                     "doc13922519_p0055/out.xml"]
     assert handoff.files_to_send(root, {55}) == files[:1] + files[5:]
 
 
@@ -102,3 +103,26 @@ def test_the_cli_knows_the_step():
     from ruemlang import pipeline
     args = pipeline.build_parser().parse_args(["handoff", "--out", "x", "--pages", "4-8"])
     assert args.func is handoff.run and args.pages == "4-8" and not args.dry_run
+
+
+def test_pull_writes_inputs_only_and_never_over_what_is_there(tmp_path, monkeypatch):
+    import huggingface_hub
+    hub = tmp_path / "hub"
+
+    def fake_download(repo, repo_type, token, allow_patterns, local_dir):
+        for rel in ("cyro-offline/doc13922519_p0070/image.orig", "cyro-offline/doc13922519_p0070/machine.xml",
+                    "cyro-offline/doc13922519_p0070/page.json", "cyro-offline/doc13922519_p0070/reading.json",
+                    "cyro-offline/doc13922519_p0071/machine.xml"):
+            f = Path(local_dir) / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("hub")
+        return local_dir
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_download)
+    root = tmp_path / "cyro-offline"
+    (root / "doc13922519_p0071").mkdir(parents=True)
+    (root / "doc13922519_p0071" / "machine.xml").write_text("mine")
+    assert handoff.pull(root, None) == 0
+    assert (root / "doc13922519_p0070" / "machine.xml").read_text() == "hub"
+    assert not (root / "doc13922519_p0070" / "reading.json").exists(), "a reading is never pulled"
+    assert (root / "doc13922519_p0071" / "machine.xml").read_text() == "mine"

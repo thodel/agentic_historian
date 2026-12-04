@@ -1540,6 +1540,11 @@ def build_server(provider=None, auth_settings=None):
           dataset as PAGE XML with empty lines, one IN_PROGRESS version per
           model (tool name ``agentic_historian seg <model>``); never on
           DONE/FINAL or pages with text; dry run unless ``upload=true``.
+        * ``handoff-pull`` — page folders from the handoff dataset into the run
+          (images, machine.xml, page.json; never over existing files).
+        * ``external-offline`` — ``external_model`` reads the page folders already
+          in the run (from ``handoff-pull``), without Transkribus; posts nothing.
+          Cap 25 USD per document; ``limit`` for a smoke run.
         * ``inventory`` — which page images of Bern_Reformation lie on tei
           (run folders and dataset trees), per document against the page
           count and status the runs recorded. Read-only, asks no Transkribus.

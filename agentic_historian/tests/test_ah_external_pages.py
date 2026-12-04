@@ -522,3 +522,39 @@ def test_a_page_with_an_earlier_external_reading_is_read_but_not_overwritten(tmp
     rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
     assert rec["machine_ts"] == 0, "built on the recognition below the earlier reading"
     assert not posted, "the earlier reading is newer than the version read"
+
+
+# ── offline: Transkribus down (3.12.2026), page folders already in the run ──
+
+def test_offline_reads_the_page_folders_and_asks_no_transkribus(tmp_path, monkeypatch):
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    from ruemlang import pipeline as pl
+    monkeypatch.setattr(pl, "_login", lambda: (_ for _ in ()).throw(AssertionError("no login offline")))
+    root = tmp_path / "run"
+    for nr in (70, 71):
+        d = root / f"doc7_p{nr:04d}"
+        d.mkdir(parents=True)
+        (d / "page.json").write_text(json.dumps({**vars(_page(nr, "NEW", 2)), "colid": 1, "docid": 7,
+                                                 "doc_title": "A_V_1444_Bd_73_Cyro", "page_id": nr,
+                                                 "image_url": "x", "width": 2479, "height": 3508,
+                                                 "ts_id": None, "nr_regions": 1, "nr_words": 0,
+                                                 "xml_url": None}))
+        (d / "machine.xml").write_text(XML.format(a="Itm de", b="Brn"))
+        (d / "image.orig").write_bytes(b"img")
+    (root / "doc7_p0072").mkdir()                           # no machine.xml: not read
+    assert ep.run(_args(tmp_path, offline=True)) == 0
+    assert client.calls == 2 and not posted
+    assert (root / "doc7_p0070" / "out.xml").exists()
+    s = json.loads((root / "sample.json").read_text())
+    assert s["random"] == [70, 71] and s["eval"] == []
+    with pytest.raises(SystemExit, match="posts nothing"):
+        ep.run(_args(tmp_path, offline=True, upload=True))
+
+
+def test_the_mcp_offline_steps_build_their_argv():
+    from mcp_atr import transkribus as t
+    a = t.pipeline_argv("external-offline", "cyro-offline", doc="13922519",
+                        external_model="gemini-4-carbon", limit=3)
+    assert a[2] == "external" and "--offline" in a and "--upload" not in a and a[-2:] == ["--limit", "3"]
+    b = t.pipeline_argv("handoff-pull", "cyro-offline", pages="67-80")
+    assert b[2] == "handoff" and b[-3:] == ["--pages", "67-80", "--pull"]
