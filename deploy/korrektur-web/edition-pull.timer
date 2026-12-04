@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly git pull of the reformation checkout for /korrektur/
+
+[Timer]
+# After GitHub's import at :41 (thodel/reformation, import-corrections.yml).
+OnCalendar=*-*-* *:55:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
