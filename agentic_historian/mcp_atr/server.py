@@ -1545,6 +1545,10 @@ def build_server(provider=None, auth_settings=None):
         * ``external-offline`` — ``external_model`` reads the page folders already
           in the run (from ``handoff-pull``), without Transkribus; posts nothing.
           Cap 25 USD per document; ``limit`` for a smoke run.
+        * ``uncertain`` — which external readings in the run deserve a second
+          look: ranked by how much the model rewrote the recognition (the one
+          feature that predicted Carbon's error, rho 0.71 on 41 measured pages),
+          plus every page with a hard sign; uncertain.md/json. Reads only.
         * ``inventory`` — which page images of Bern_Reformation lie on tei
           (run folders and dataset trees), per document against the page
           count and status the runs recorded. Read-only, asks no Transkribus.
