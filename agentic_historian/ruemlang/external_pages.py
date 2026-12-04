@@ -230,6 +230,20 @@ def extra_text_lines(content: str, n: int) -> list[int]:
     return sorted({int(x) for x in got if isinstance(x, int) and 1 <= x <= n})
 
 
+#: Characters a model writes against the edition's conventions, and what the
+#: edition writes instead. 4.12.2026: Gemini 4 Carbon wrote "ů" for a small o
+#: above u in 31 lines of 14 Cyro pages although the prompt forbids it; the
+#: corrected text (36 pages, A V 1443-1447) has "uͦ" 111 times and "ů" never.
+CONVENTION_FIXES = {"\u016f": "u\u0366", "\u016e": "U\u0366"}
+
+
+def follow_conventions(line: str) -> str:
+    """``line`` with the characters of ``CONVENTION_FIXES`` replaced."""
+    for bad, good in CONVENTION_FIXES.items():
+        line = line.replace(bad, good)
+    return line
+
+
 def parse_lines_answer(content: str, n: int) -> tuple[Optional[list[str]], str]:
     """``(lines, problem)``: the model's lines when it gave exactly ``n``."""
     text = (content or "").strip()
@@ -756,7 +770,7 @@ def _read_and_build(args, root, colid, docid, model, prompt_name, template, dige
                    "usd": a.get("usd", 0.0), "problem": a.get("problem", ""),
                    "extra_text_lines": a.get("extra_text_lines") or [],
                    "print_found": (a.get("print") or {}).get("found")}
-            lines = a.get("lines") or []
+            lines = [follow_conventions(x) for x in a.get("lines") or []]
             machine = _texts((d / "machine.xml").read_text(encoding="utf-8"))
             if kind == "eval" and (d / "gt.xml").exists():
                 row.update(score_page(_texts((d / "gt.xml").read_text(encoding="utf-8")),

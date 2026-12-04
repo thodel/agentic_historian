@@ -593,3 +593,9 @@ def test_a_reading_with_too_few_lines_is_asked_once_more(tmp_path):
     (d / "reading.json").write_text(json.dumps({"lines": [], "completion_tokens": 0,
                                                 "problem": "not JSON"}))
     assert ep.empty_answer(d)
+
+
+def test_a_u_with_ring_becomes_u_with_small_o_above():
+    """4.12.2026: Carbon wrote "ů" in 31 Cyro lines; the edition writes "uͦ"."""
+    assert ep.follow_conventions("zuͦ gůt Ůrteil") == "zuͦ guͦt Uͦrteil"
+    assert ep.follow_conventions("fuͤrsichtig / wyß") == "fuͤrsichtig / wyß"
