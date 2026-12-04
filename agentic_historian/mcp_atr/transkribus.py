@@ -269,7 +269,7 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
             raise JobError("step external-offline needs exactly one external_model")
         argv[2] = "external"
         argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc"),
-                 "--external-model", model, "--offline", "--max-usd", "25"]
+                 "--external-model", model, "--offline", "--retry-empty", "--max-usd", "25"]
         if external_prompt:
             if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$", external_prompt):
                 raise JobError(f"external_prompt: a file name under prompts/, got {external_prompt!r}")

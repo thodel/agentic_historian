@@ -153,6 +153,7 @@ class _Client:
 
     def __init__(self, answer='{"lines": ["Item die von", "Bern / sind"]}'):
         self.calls, self.answer, self.answers = 0, answer, []
+        self.completion_tokens = 500
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **body):
@@ -161,7 +162,7 @@ class _Client:
         assert "korrigiert" not in body["messages"][0]["content"][0]["text"]
         msg = SimpleNamespace(content=self.answers.pop(0) if self.answers else self.answer)
         return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")],
-                               usage=SimpleNamespace(prompt_tokens=3000, completion_tokens=500))
+                               usage=SimpleNamespace(prompt_tokens=3000, completion_tokens=self.completion_tokens))
 
 
 def _fake_world(monkeypatch, tmp_path, *, title="A_V_1447_Bd_76_Schlussredaktion"):
@@ -558,3 +559,22 @@ def test_the_mcp_offline_steps_build_their_argv():
     assert a[2] == "external" and "--offline" in a and "--upload" not in a and a[-2:] == ["--limit", "3"]
     b = t.pipeline_argv("handoff-pull", "cyro-offline", pages="67-80")
     assert b[2] == "handoff" and b[-3:] == ["--pages", "67-80", "--pull"]
+
+
+def test_an_empty_answer_is_asked_once_more_and_then_left(tmp_path, monkeypatch):
+    """4.12.2026: 8 of 72 Cyro pages came back with 0 output tokens."""
+    client, posted = _fake_world(monkeypatch, tmp_path)
+    client.answers = ["", ""]                 # pages 2 and 3: nothing the first time
+    client.completion_tokens = 0
+    ep.run(_args(tmp_path, pages="2-3"))
+    client.completion_tokens = 500
+    rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
+    assert rec["problem"] == "not JSON"
+    calls = client.calls
+    ep.run(_args(tmp_path, pages="2-3"))
+    assert client.calls == calls, "without --retry-empty nothing is asked again"
+    ep.run(_args(tmp_path, pages="2-3", retry_empty=True))
+    assert client.calls == calls + 2
+    rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
+    assert rec["lines"] == ["Item die von", "Bern / sind"]
+    assert (tmp_path / "run" / "doc7_p0002" / "reading.failed.json").exists()
