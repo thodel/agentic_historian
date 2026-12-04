@@ -66,7 +66,7 @@ TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
 PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff",
                   "seg-fetch", "seg-upload", "inventory",
-                  "handoff-pull", "external-offline")
+                  "handoff-pull", "external-offline", "uncertain")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -269,7 +269,7 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
             raise JobError("step external-offline needs exactly one external_model")
         argv[2] = "external"
         argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc"),
-                 "--external-model", model, "--offline", "--max-usd", "25"]
+                 "--external-model", model, "--offline", "--retry-empty", "--max-usd", "25"]
         if external_prompt:
             if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$", external_prompt):
                 raise JobError(f"external_prompt: a file name under prompts/, got {external_prompt!r}")
@@ -278,6 +278,9 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
             argv += ["--limit", str(_number(limit, 1, 10000, "limit", int))]
         p = _pages(pages)
         return argv + (["--pages", p] if p else [])
+    if step == "uncertain":
+        # Which external readings deserve a second look (4.12.2026). Reads only.
+        return argv
     if step == "inventory":
         # Which pages of Bern_Reformation lie on tei (3.12.2026, Transkribus
         # offline). Read-only; the page caches are not walked over MCP.

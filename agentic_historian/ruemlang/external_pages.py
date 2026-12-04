@@ -531,6 +531,23 @@ def run(args) -> int:
                            sample, claude)
 
 
+#: A reading with the wrong number of lines is kept but never built into a page.
+WRONG_COUNT = re.compile(r"^\d+ line\(s\) for \d+$")
+
+
+def empty_answer(d: Path) -> bool:
+    """The page's reading is unusable and worth one more ask: it came back with
+    no text at all (not a short page), or with a line count that is not the
+    page's (4.12.2026, Cyro 349 and 515: 28 lines for 29)."""
+    try:
+        r = json.loads((d / "reading.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if WRONG_COUNT.match(str(r.get("problem") or "")):
+        return True
+    return not r.get("lines") and not r.get("completion_tokens")
+
+
 def offline_pages(root: Path, docid: int) -> list:
     """PageInfo for every page folder of ``docid`` in the run that has page.json,
     an image and machine.xml."""
@@ -640,7 +657,15 @@ def _read_and_build(args, root, colid, docid, model, prompt_name, template, dige
     def prepare(kind: str, nr: int) -> Optional[tuple]:
         p, d = by_nr[nr], _page_dir(root, docid, nr)
         if (d / "reading.json").exists():
-            return None
+            if not (args.retry_empty and empty_answer(d)):
+                return None
+            # 4.12.2026: Gemini answered 8 of 72 Cyro pages with nothing at
+            # all (0 output tokens, "not JSON"); a second ask is cheap. The
+            # failed record is kept beside it; two failures and it stays.
+            failed = d / "reading.failed.json"
+            if failed.exists():
+                return None
+            (d / "reading.json").replace(failed)
         if not fetch_texts(kind, nr):
             return None
         img = d / "image.orig"
@@ -820,6 +845,9 @@ def add_parser(sub) -> None:
     e.add_argument("--print-reference", default=None,
                    help="the print's text for a {print_passage} prompt "
                         "(default: docs/ruemlang/druck1528_transkription.txt)")
+    e.add_argument("--retry-empty", action="store_true",
+                   help="ask once more for pages whose answer was empty (0 output tokens) "
+                        "or had the wrong number of lines")
     e.add_argument("--offline", action="store_true",
                    help="read the page folders already in the run (handoff --pull); "
                         "no Transkribus, nothing posted")
