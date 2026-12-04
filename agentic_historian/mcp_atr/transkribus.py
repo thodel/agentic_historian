@@ -65,7 +65,8 @@ TRAIN_JOB_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.:-]{1,80}$")
 TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
 PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff",
-                  "seg-fetch", "seg-upload", "inventory")
+                  "seg-fetch", "seg-upload", "inventory",
+                  "handoff-pull", "external-offline")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -254,6 +255,29 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
         if step not in ("eval", "run"):
             raise JobError("on_page_lines belongs to step eval or run")
         argv.append("--on-page-lines")
+    if step == "handoff-pull":
+        # The other way (3.12.2026): page folders made elsewhere into the run.
+        argv[2] = "handoff"
+        p = _pages(pages)
+        return argv + (["--pages", p] if p else []) + ["--pull"]
+    if step == "external-offline":
+        # Carbon on page folders already in the run; no Transkribus, no upload.
+        if upload:
+            raise JobError("external-offline posts nothing")
+        model = _model(external_model, "external_model")
+        if not model or "," in str(external_model):
+            raise JobError("step external-offline needs exactly one external_model")
+        argv[2] = "external"
+        argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc"),
+                 "--external-model", model, "--offline", "--max-usd", "25"]
+        if external_prompt:
+            if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$", external_prompt):
+                raise JobError(f"external_prompt: a file name under prompts/, got {external_prompt!r}")
+            argv += ["--external-prompt", external_prompt]
+        if limit is not None:
+            argv += ["--limit", str(_number(limit, 1, 10000, "limit", int))]
+        p = _pages(pages)
+        return argv + (["--pages", p] if p else [])
     if step == "inventory":
         # Which pages of Bern_Reformation lie on tei (3.12.2026, Transkribus
         # offline). Read-only; the page caches are not walked over MCP.
