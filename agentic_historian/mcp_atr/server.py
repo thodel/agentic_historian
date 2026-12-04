@@ -1540,6 +1540,9 @@ def build_server(provider=None, auth_settings=None):
           dataset as PAGE XML with empty lines, one IN_PROGRESS version per
           model (tool name ``agentic_historian seg <model>``); never on
           DONE/FINAL or pages with text; dry run unless ``upload=true``.
+        * ``inventory`` — which page images of Bern_Reformation lie on tei
+          (run folders and dataset trees), per document against the page
+          count and status the runs recorded. Read-only, asks no Transkribus.
 
         Readers: A line VLM, B TrOCR, C page VLM (defaults: the Rümlang set),
         D ``extra_model`` (a kraken model trained on the volume).
