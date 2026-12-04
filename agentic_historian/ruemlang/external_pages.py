@@ -531,12 +531,20 @@ def run(args) -> int:
                            sample, claude)
 
 
+#: A reading with the wrong number of lines is kept but never built into a page.
+WRONG_COUNT = re.compile(r"^\d+ line\(s\) for \d+$")
+
+
 def empty_answer(d: Path) -> bool:
-    """The page's reading came back with no text at all (not a short page)."""
+    """The page's reading is unusable and worth one more ask: it came back with
+    no text at all (not a short page), or with a line count that is not the
+    page's (4.12.2026, Cyro 349 and 515: 28 lines for 29)."""
     try:
         r = json.loads((d / "reading.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    if WRONG_COUNT.match(str(r.get("problem") or "")):
+        return True
     return not r.get("lines") and not r.get("completion_tokens")
 
 
@@ -838,7 +846,8 @@ def add_parser(sub) -> None:
                    help="the print's text for a {print_passage} prompt "
                         "(default: docs/ruemlang/druck1528_transkription.txt)")
     e.add_argument("--retry-empty", action="store_true",
-                   help="ask once more for pages whose answer was empty (0 output tokens)")
+                   help="ask once more for pages whose answer was empty (0 output tokens) "
+                        "or had the wrong number of lines")
     e.add_argument("--offline", action="store_true",
                    help="read the page folders already in the run (handoff --pull); "
                         "no Transkribus, nothing posted")

@@ -578,3 +578,18 @@ def test_an_empty_answer_is_asked_once_more_and_then_left(tmp_path, monkeypatch)
     rec = json.loads((tmp_path / "run" / "doc7_p0002" / "reading.json").read_text())
     assert rec["lines"] == ["Item die von", "Bern / sind"]
     assert (tmp_path / "run" / "doc7_p0002" / "reading.failed.json").exists()
+
+
+def test_a_reading_with_too_few_lines_is_asked_once_more(tmp_path):
+    """4.12.2026: Cyro 349 and 515 came back with 28 lines for 29."""
+    d = tmp_path / "doc7_p0349"
+    d.mkdir()
+    (d / "reading.json").write_text(json.dumps({"lines": ["a"] * 28, "completion_tokens": 600,
+                                                "problem": "28 line(s) for 29"}))
+    assert ep.empty_answer(d)
+    (d / "reading.json").write_text(json.dumps({"lines": ["a"] * 29, "completion_tokens": 600,
+                                                "problem": ""}))
+    assert not ep.empty_answer(d)
+    (d / "reading.json").write_text(json.dumps({"lines": [], "completion_tokens": 0,
+                                                "problem": "not JSON"}))
+    assert ep.empty_answer(d)
