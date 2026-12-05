@@ -190,3 +190,25 @@ def crop(image_path: Path, page_size: tuple[int, int], bbox: list[int], height: 
         buf = io.BytesIO()
         part.save(buf, format="JPEG", quality=85)
     return buf.getvalue()
+
+
+def image_size(image_path: Path) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(image_path) as img:
+        return img.size
+
+
+def page_jpeg(image_path: Path, longest: int = 2000) -> bytes:
+    """The whole page as a JPEG, its longer side at most ``longest`` pixels."""
+    from PIL import Image
+
+    with Image.open(image_path) as img:
+        img = img.convert("RGB")
+        scale = longest / max(img.size)
+        if scale < 1:
+            img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+                             Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
