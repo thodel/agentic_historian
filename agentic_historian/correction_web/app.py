@@ -174,14 +174,27 @@ def build_app(library: Library | None = None, store: Store | None = None,
             c = done.get(ln["id"])
             lines.append({
                 "id": ln["id"], "source": ln["text"], "has_box": ln["bbox"] is not None,
+                "bbox": ln["bbox"],
                 "text": c["new_text"] if c else ln["text"],
                 "corrected": bool(c and c["new_text"] != ln["text"]),
                 "editor": c["editor"] if c else None,
                 "others": {k: v[ln["id"]] for k, v in others.items() if ln["id"] in v},
             })
+        width, height = parsed["width"], parsed["height"]
+        if (not width or not height) and src.image.is_file():
+            width, height = pages.image_size(src.image)   # boxes are then in image pixels
         return JSONResponse({"volume": volume, "page": nr, "reading": reading,
                              "locked_by": store.reading_of(volume, nr),
-                             "image": src.image.is_file(), "lines": lines})
+                             "image": src.image.is_file(), "width": width, "height": height,
+                             "lines": lines})
+
+    async def page_image(request: Request) -> Response:
+        volume, nr, reading = page_args(request)
+        src = library.source(volume, reading, nr)
+        if not src.image.is_file():
+            return Response(status_code=404)
+        return Response(pages.page_jpeg(src.image), media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=3600"})
 
     async def line_image(request: Request) -> Response:
         volume, nr, reading = page_args(request)
@@ -253,6 +266,7 @@ def build_app(library: Library | None = None, store: Store | None = None,
         Route("/api/pages", guarded(page_list), methods=["GET"]),
         Route("/api/page", guarded(page), methods=["GET"]),
         Route("/api/line-image", guarded(line_image), methods=["GET"]),
+        Route("/api/page-image", guarded(page_image), methods=["GET"]),
         Route("/api/line", guarded(save_line), methods=["POST"]),
         Route("/api/export", export, methods=["GET"]),
     ])

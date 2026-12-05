@@ -25,7 +25,26 @@
   .chars button { font-family: "Junicode", Georgia, serif; min-width:2.2em; }
   #info { font-size:13px; color:var(--muted); padding:8px 16px; }
   #info.warn { color:var(--warn); }
-  main { padding:0 16px 80px; max-width:1200px; }
+  .work { display:grid; grid-template-columns:minmax(0,1fr) minmax(320px,44vw); }
+  main { padding:0 16px 80px; min-width:0; }
+  #facs { position:sticky; top:var(--hh,56px); height:calc(100vh - var(--hh,56px)); overflow:auto;
+          border-left:1px solid var(--line); background:var(--bg); }
+  #facs .bar { position:sticky; top:0; left:0; z-index:1; display:flex; gap:6px; align-items:center;
+               padding:6px 10px; background:var(--bg); border-bottom:1px solid var(--line);
+               font-size:13px; color:var(--muted); }
+  #facs .bar span { margin-right:auto; }
+  #facs svg { display:block; width:100%; height:auto; }
+  #facs rect { fill:transparent; stroke:#2b6cb0; stroke-opacity:.35; stroke-width:2px;
+               vector-effect:non-scaling-stroke; cursor:pointer; }
+  #facs rect:hover { stroke-opacity:.9; fill:rgba(43,108,176,.08); }
+  #facs rect.corrected { stroke:var(--ok); stroke-opacity:.7; }
+  #facs rect.active { stroke:var(--accent); stroke-opacity:1; stroke-width:3px; fill:rgba(224,162,113,.18); }
+  #facs .empty { padding:24px 16px; color:var(--muted); font-size:13px; }
+  .line.active { background:color-mix(in srgb, var(--accent) 7%, transparent); }
+  @media (max-width: 900px) {
+    .work { grid-template-columns:1fr; }
+    #facs { order:-1; height:45vh; border-left:0; border-bottom:1px solid var(--line); }
+  }
   .line { border-bottom:1px solid var(--line); padding:10px 0; }
   .line img { display:block; max-width:100%; max-height:120px; margin-bottom:6px; }
   .row { display:flex; gap:8px; align-items:center; }
@@ -60,11 +79,24 @@
   <span class="help">Enter speichert und springt weiter · Esc verwirft</span>
   <span class="help" id="who"></span>
 </header>
-<div id="info"></div>
-<main id="lines"></main>
+<div class="work">
+  <section>
+    <div id="info"></div>
+    <main id="lines"></main>
+  </section>
+  <aside id="facs" aria-label="Ganze Seite">
+    <div class="bar"><span id="facs-title">Ganze Seite</span>
+      <button id="zoom-out" title="verkleinern">−</button>
+      <button id="zoom-fit" title="Breite einpassen">⤢</button>
+      <button id="zoom-in" title="vergrössern">+</button>
+    </div>
+    <div id="facs-body"></div>
+  </aside>
+</div>
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { volumes: [], volume: null, reading: null, page: null, pages: [], lastInput: null };
+const state = { volumes: [], volume: null, reading: null, page: null, pages: [], lastInput: null, zoom: 1 };
+const SVG = "http://www.w3.org/2000/svg";
 
 async function api(path, opts) {
   const r = await fetch(path, opts);
@@ -119,8 +151,66 @@ async function loadPage() {
   if (locked) msg += ` · Seite wird in der Lesung «${p.locked_by}» korrigiert, hier nur lesen`;
   info(msg, locked);
   p.lines.forEach((ln, i) => box.append(lineRow(ln, i, locked, p.image)));
+  renderFacsimile(p);
   box.querySelector("input:not([disabled])")?.focus();
 }
+
+function renderFacsimile(p) {
+  const body = $("facs-body"); body.innerHTML = "";
+  $("facs-title").textContent = `Seite ${p.page}`;
+  if (!p.image || !p.width || !p.height) {
+    body.innerHTML = '<div class="empty">Kein Bild zu dieser Lesung.</div>'; return;
+  }
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", `0 0 ${p.width} ${p.height}`);
+  svg.style.width = `${state.zoom * 100}%`;
+  const img = document.createElementNS(SVG, "image");
+  img.setAttribute("href", "api/page-image?" + q({ volume: p.volume, page: p.page, reading: p.reading }));
+  img.setAttribute("width", p.width); img.setAttribute("height", p.height);
+  img.setAttribute("preserveAspectRatio", "none");
+  svg.append(img);
+  p.lines.forEach((ln, i) => {
+    if (!ln.bbox) return;
+    const [x0, y0, x1, y1] = ln.bbox;
+    const r = document.createElementNS(SVG, "rect");
+    r.setAttribute("x", x0); r.setAttribute("y", y0);
+    r.setAttribute("width", Math.max(1, x1 - x0)); r.setAttribute("height", Math.max(1, y1 - y0));
+    r.dataset.line = ln.id;
+    if (ln.corrected) r.classList.add("corrected");
+    const t = document.createElementNS(SVG, "title"); t.textContent = `${i + 1}: ${ln.text}`; r.append(t);
+    r.addEventListener("click", () => {
+      const input = document.querySelector(`.line input[data-line="${CSS.escape(ln.id)}"]`);
+      if (input) { input.closest(".line").scrollIntoView({ block: "center" }); input.focus({ preventScroll: true }); }
+    });
+    svg.append(r);
+  });
+  body.append(svg);
+}
+
+function rectOf(id) { return document.querySelector(`#facs rect[data-line="${CSS.escape(id)}"]`); }
+
+function setActive(id) {
+  document.querySelectorAll("#facs rect.active, .line.active").forEach(el => el.classList.remove("active"));
+  document.querySelector(`.line input[data-line="${CSS.escape(id)}"]`)?.closest(".line").classList.add("active");
+  const r = rectOf(id); if (!r) return;
+  r.classList.add("active");
+  // keep the box in view inside the panel only (scrollIntoView would move the page too)
+  const pane = $("facs"), a = pane.getBoundingClientRect(), b = r.getBoundingClientRect();
+  const bar = pane.querySelector(".bar").offsetHeight;
+  if (b.top < a.top + bar || b.bottom > a.bottom) pane.scrollTop += b.top - a.top - bar - (a.height - bar) / 3;
+  if (b.left < a.left || b.right > a.right) pane.scrollLeft += b.left - a.left - 20;
+}
+
+function zoom(z) {
+  state.zoom = Math.min(4, Math.max(1, z));
+  const svg = document.querySelector("#facs svg"); if (svg) svg.style.width = `${state.zoom * 100}%`;
+  if (state.lastInput) setActive(state.lastInput.dataset.line);
+}
+$("zoom-in").onclick = () => zoom(state.zoom * 1.5);
+$("zoom-out").onclick = () => zoom(state.zoom / 1.5);
+$("zoom-fit").onclick = () => zoom(1);
+function headerHeight() { document.documentElement.style.setProperty("--hh", `${document.querySelector("header").offsetHeight}px`); }
+window.addEventListener("resize", headerHeight); headerHeight();
 
 function lineRow(ln, i, locked, hasImage) {
   const div = document.createElement("div");
@@ -153,7 +243,7 @@ function lineRow(ln, i, locked, hasImage) {
   }
   const mark = () => div.classList.toggle("dirty", input.value !== input.dataset.saved);
   input.addEventListener("input", mark);
-  input.addEventListener("focus", () => { state.lastInput = input; });
+  input.addEventListener("focus", () => { state.lastInput = input; setActive(ln.id); });
   input.addEventListener("keydown", async (e) => {
     if (e.key === "Escape") { input.value = input.dataset.saved; mark(); }
     if (e.key === "Enter") {
@@ -184,6 +274,7 @@ async function save(div, input, st) {
     });
     input.dataset.saved = r.text; input.value = r.text;
     div.classList.remove("dirty", "conflict"); div.classList.toggle("corrected", r.corrected);
+    rectOf(input.dataset.line)?.classList.toggle("corrected", r.corrected);
     st.textContent = r.corrected ? "✓" : "";
     return true;
   } catch (err) {

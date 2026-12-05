@@ -231,3 +231,14 @@ def test_users_file_keeps_hashes_not_passwords(tmp_path):
     with _pt.raises(ValueError):
         users.set_password(f, "dora", "kurz")
     assert users.remove(f, "dora") and users.load(f) == {}
+
+
+def test_the_whole_page_with_its_line_boxes(setup):
+    client, _ = setup
+    p = client.get("/api/page", params={"volume": VOL, "page": 16}, auth=AUTH).json()
+    assert (p["width"], p["height"]) == (400, 200)
+    assert p["lines"][0]["bbox"] == [10, 10, 390, 50]
+    r = client.get("/api/page-image", params={"volume": VOL, "page": 16}, auth=AUTH)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert client.get("/api/page-image", params={"volume": VOL, "page": 17}, auth=AUTH).status_code == 404
+    assert client.get("/api/page-image", params={"volume": VOL, "page": 16}).status_code == 401
