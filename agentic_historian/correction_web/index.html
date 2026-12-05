@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zeilenkorrektur</title>
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1b18; --muted:#6b665d; --line:#e3ded4; --accent:#7a3b12;
+          --ok:#2f6b3a; --warn:#a4470b; --field:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1a1916; --fg:#ece8df; --muted:#a39d91; --line:#3a372f; --accent:#e0a271;
+            --ok:#86c48f; --warn:#f0a36b; --field:#23211d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line);
+           padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  label { font-size:13px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+  select, button, input { font:inherit; color:var(--fg); background:var(--field);
+         border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+  button { cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; }
+  .chars button { font-family: "Junicode", Georgia, serif; min-width:2.2em; }
+  #info { font-size:13px; color:var(--muted); padding:8px 16px; }
+  #info.warn { color:var(--warn); }
+  main { padding:0 16px 80px; max-width:1200px; }
+  .line { border-bottom:1px solid var(--line); padding:10px 0; }
+  .line img { display:block; max-width:100%; max-height:120px; margin-bottom:6px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row .nr { color:var(--muted); font-size:12px; width:2.5em; text-align:right; flex:none; }
+  .row input { flex:1; min-width:0; font-family: "Junicode", Georgia, serif; font-size:17px; }
+  .row .st { width:1.4em; flex:none; text-align:center; }
+  .line.corrected input { border-color:var(--ok); }
+  .line.dirty input { border-color:var(--accent); }
+  .line.conflict input { border-color:var(--warn); }
+  .others { margin:4px 0 0 3.1em; font-size:13px; color:var(--muted); }
+  .others button { border:none; background:none; padding:0; color:var(--accent); font-size:12px; }
+  .others span.t { font-family: "Junicode", Georgia, serif; }
+  .help { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zeilenkorrektur</h1>
+  <label>Band <select id="volume"></select></label>
+  <label>Lesung <select id="reading"></select></label>
+  <label>Seite
+    <button id="prev" title="vorige Seite">←</button>
+    <select id="page"></select>
+    <button id="next" title="nächste Seite">→</button>
+  </label>
+  <span class="chars" title="Zeichen an der Schreibmarke einfügen">
+    <button data-c="&#x0364;" title="hochgestelltes e (U+0364)">◌ͤ</button>
+    <button data-c="&#x0366;" title="hochgestelltes o (U+0366)">◌ͦ</button>
+    <button data-c="/" title="Virgel">/</button>
+    <button data-c="[...]" title="unleserliches Wort">[...]</button>
+  </span>
+  <span class="help">Enter speichert und springt weiter · Esc verwirft</span>
+</header>
+<div id="info"></div>
+<main id="lines"></main>
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { volumes: [], volume: null, reading: null, page: null, pages: [], lastInput: null };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = r.headers.get("content-type")?.includes("json") ? await r.json() : null;
+  if (!r.ok) throw Object.assign(new Error(body?.error || r.statusText), { status: r.status, body });
+  return body;
+}
+function info(text, warn) { $("info").textContent = text || ""; $("info").className = warn ? "warn" : ""; }
+function q(params) { return new URLSearchParams(params).toString(); }
+function fill(sel, items, value) {
+  sel.innerHTML = "";
+  for (const [v, label] of items) { const o = new Option(label, v); sel.add(o); }
+  if (value != null) sel.value = String(value);
+}
+function writeHash() {
+  history.replaceState(null, "", `#${state.volume}/${state.reading}/${state.page ?? ""}`);
+}
+
+async function loadVolumes() {
+  state.volumes = await api("api/volumes");
+  const [hv, hr, hp] = decodeURIComponent(location.hash.slice(1)).split("/");
+  state.volume = state.volumes.some(v => v.id === hv) ? hv : state.volumes[0].id;
+  fill($("volume"), state.volumes.map(v => [v.id, v.label]), state.volume);
+  await selectVolume(hr, hp);
+}
+async function selectVolume(wantReading, wantPage) {
+  const vol = state.volumes.find(v => v.id === state.volume);
+  state.reading = vol.readings.includes(wantReading) ? wantReading : vol.readings[0];
+  fill($("reading"), vol.readings.map(r => [r, r === "edition" ? "Edition" : r]), state.reading);
+  await selectReading(wantPage);
+}
+async function selectReading(wantPage) {
+  if (!state.reading) { fill($("page"), []); $("lines").innerHTML = ""; info("Keine Lesung für diesen Band."); return; }
+  state.pages = await api("api/pages?" + q({ volume: state.volume, reading: state.reading }));
+  const nrs = state.pages.map(p => p.page);
+  state.page = nrs.includes(+wantPage) ? +wantPage : nrs[0];
+  fill($("page"), state.pages.map(p => [p.page, p.corrected ? `${p.page} (${p.corrected} korr.)` : String(p.page)]), state.page);
+  await loadPage();
+}
+
+async function loadPage() {
+  writeHash();
+  $("prev").disabled = state.pages[0]?.page === state.page;
+  $("next").disabled = state.pages.at(-1)?.page === state.page;
+  if (state.page == null) { $("lines").innerHTML = ""; info("Keine Seiten."); return; }
+  info("lädt …");
+  const p = await api("api/page?" + q({ volume: state.volume, page: state.page, reading: state.reading }));
+  const box = $("lines"); box.innerHTML = "";
+  let msg = `${p.lines.length} Zeilen`;
+  if (!p.image) msg += " · kein Bild zu dieser Lesung";
+  const locked = p.locked_by && p.locked_by !== p.reading;
+  if (locked) msg += ` · Seite wird in der Lesung «${p.locked_by}» korrigiert, hier nur lesen`;
+  info(msg, locked);
+  p.lines.forEach((ln, i) => box.append(lineRow(ln, i, locked, p.image)));
+  box.querySelector("input:not([disabled])")?.focus();
+}
+
+function lineRow(ln, i, locked, hasImage) {
+  const div = document.createElement("div");
+  div.className = "line" + (ln.corrected ? " corrected" : "");
+  if (hasImage && ln.has_box) {
+    const img = document.createElement("img");
+    img.loading = "lazy"; img.alt = `Zeile ${i + 1}`;
+    img.src = "api/line-image?" + q({ volume: state.volume, page: state.page, reading: state.reading, line: ln.id });
+    div.append(img);
+  }
+  const row = document.createElement("div"); row.className = "row";
+  const nr = document.createElement("span"); nr.className = "nr"; nr.textContent = i + 1;
+  const input = document.createElement("input");
+  input.value = ln.text; input.spellcheck = false; input.disabled = locked;
+  input.dataset.saved = ln.text; input.dataset.line = ln.id;
+  input.title = ln.editor ? `zuletzt: ${ln.editor} · Quelle: ${ln.source}` : `Quelle: ${ln.source}`;
+  const st = document.createElement("span"); st.className = "st"; st.textContent = ln.corrected ? "✓" : "";
+  row.append(nr, input, st); div.append(row);
+  const alts = Object.entries(ln.others || {}).filter(([, t]) => t && t !== ln.text);
+  if (alts.length) {
+    const o = document.createElement("div"); o.className = "others";
+    for (const [name, t] of alts) {
+      const line = document.createElement("div");
+      const b = document.createElement("button"); b.textContent = `${name} übernehmen`;
+      b.onclick = () => { if (!input.disabled) { input.value = t; mark(); input.focus(); } };
+      const s = document.createElement("span"); s.className = "t"; s.textContent = ` ${t}`;
+      line.append(b, s); o.append(line);
+    }
+    div.append(o);
+  }
+  const mark = () => div.classList.toggle("dirty", input.value !== input.dataset.saved);
+  input.addEventListener("input", mark);
+  input.addEventListener("focus", () => { state.lastInput = input; });
+  input.addEventListener("keydown", async (e) => {
+    if (e.key === "Escape") { input.value = input.dataset.saved; mark(); }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (await save(div, input, st)) focusNext(div, e.shiftKey ? -1 : 1);
+    }
+  });
+  input.addEventListener("blur", () => { if (input.value !== input.dataset.saved) save(div, input, st); });
+  return div;
+}
+
+function focusNext(div, dir) {
+  const all = [...document.querySelectorAll(".line input:not([disabled])")];
+  const i = all.indexOf(div.querySelector("input"));
+  all[i + dir]?.focus();
+}
+
+async function save(div, input, st) {
+  const text = input.value.trim();
+  if (text === input.dataset.saved) return true;
+  if (input.dataset.busy) return false;     // Enter and blur would both post
+  input.dataset.busy = "1"; st.textContent = "…";
+  try {
+    const r = await api("api/line", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ volume: state.volume, page: state.page, reading: state.reading,
+                             line: input.dataset.line, expected: input.dataset.saved, text }),
+    });
+    input.dataset.saved = r.text; input.value = r.text;
+    div.classList.remove("dirty", "conflict"); div.classList.toggle("corrected", r.corrected);
+    st.textContent = r.corrected ? "✓" : "";
+    return true;
+  } catch (err) {
+    div.classList.add("conflict"); st.textContent = "!";
+    if (err.status === 409 && err.body?.current != null) {
+      info(`${err.message} Aktuell: «${err.body.current}» – Ihre Fassung steht noch im Feld; Enter speichert sie darüber.`, true);
+      input.dataset.saved = err.body.current;
+    } else info(`Nicht gespeichert: ${err.message}`, true);
+    return false;
+  } finally { delete input.dataset.busy; }
+}
+
+document.querySelectorAll(".chars button").forEach(b => b.addEventListener("mousedown", (e) => {
+  e.preventDefault();                       // keep the caret in the field
+  const input = state.lastInput; if (!input || input.disabled) return;
+  const s = input.selectionStart ?? input.value.length, t = input.selectionEnd ?? s;
+  input.setRangeText(b.dataset.c, s, t, "end"); input.dispatchEvent(new Event("input"));
+}));
+$("volume").onchange = () => { state.volume = $("volume").value; selectVolume(state.reading).catch(e => info(e.message, true)); };
+$("reading").onchange = () => { state.reading = $("reading").value; selectReading(state.page).catch(e => info(e.message, true)); };
+$("page").onchange = () => { state.page = +$("page").value; loadPage().catch(e => info(e.message, true)); };
+function step(d) {
+  const i = state.pages.findIndex(p => p.page === state.page) + d;
+  if (state.pages[i]) { state.page = state.pages[i].page; $("page").value = state.page; loadPage().catch(e => info(e.message, true)); }
+}
+$("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
+loadVolumes().catch(e => info(`Fehler: ${e.message}`, true));
+</script>
+</body>
+</html>

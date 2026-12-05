@@ -1,0 +1,10 @@
+# Keeps the reformation checkout the correction page reads in step with GitHub,
+# so one corrects the version GitHub has, including imported corrections.
+# Install with edition-pull.timer (README.md).
+[Unit]
+Description=git pull of the reformation checkout for /korrektur/
+
+[Service]
+Type=oneshot
+User=CHANGEME
+ExecStart=/usr/bin/git -C /srv/reformation pull --ff-only --quiet

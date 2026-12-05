@@ -1,0 +1,44 @@
+# Zeilenkorrektur — https://tei.dh.unibe.ch/korrektur/ (#929)
+# Install (see README.md):
+#     sudo cp deploy/korrektur-web/korrektur-web.service /etc/systemd/system/
+#     sudo systemctl daemon-reload && sudo systemctl enable --now korrektur-web
+#
+# User= and the paths as in apertus-web.service on tei.
+
+[Unit]
+Description=Zeilenkorrektur (agentic_historian correction_web)
+Documentation=https://github.com/thodel/agentic_historian/blob/main/deploy/korrektur-web/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=CHANGEME
+WorkingDirectory=/srv/agentic_historian/agentic_historian
+
+# KORREKTUR_PASSWORD, KORREKTUR_EXPORT_TOKEN, KORREKTUR_EDITION_ROOT,
+# KORREKTUR_RUNS. Root-only (0600); systemd hands the values over.
+EnvironmentFile=/etc/korrektur-web.env
+Environment=AH_ENV_FILE=/dev/null
+# The corrections live here, not in the repository: /var/lib/korrektur-web/.
+StateDirectory=korrektur-web
+Environment=KORREKTUR_DB=/var/lib/korrektur-web/korrekturen.sqlite
+
+ExecStart=/srv/agentic_historian/.venv/bin/uvicorn correction_web.app:app \
+    --host 127.0.0.1 --port 8320 --log-level info
+
+Restart=on-failure
+RestartSec=5s
+
+# Reads the edition checkout and the run folders; writes only its database.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
