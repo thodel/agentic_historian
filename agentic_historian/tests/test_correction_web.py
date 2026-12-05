@@ -242,3 +242,21 @@ def test_the_whole_page_with_its_line_boxes(setup):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     assert client.get("/api/page-image", params={"volume": VOL, "page": 17}, auth=AUTH).status_code == 404
     assert client.get("/api/page-image", params={"volume": VOL, "page": 16}).status_code == 401
+
+
+def test_a_run_page_finds_its_image_under_any_of_its_names(tmp_path):
+    from correction_web.pages import Library
+    run = tmp_path / "run"
+    d = run / "doc13922519_p0173"
+    d.mkdir(parents=True)
+    (d / "out.xml").write_text(XML.replace("{second}", ""), encoding="utf-8")
+    ed = tmp_path / "disputation"
+    (ed / VOL / "images").mkdir(parents=True)
+    _image(ed / VOL / "images" / "page_173.jpg")
+    lib = Library(ed, {"carbon": run})
+    assert lib.source(VOL, "carbon", 173).image == ed / VOL / "images" / "page_173.jpg"
+    _image(d / "image_gateway.jpg")
+    assert lib.source(VOL, "carbon", 173).image.name == "image_gateway.jpg"
+    _image(d / "image.orig.jpg")
+    (d / "image.orig.jpg").rename(d / "image.orig")
+    assert lib.source(VOL, "carbon", 173).image.name == "image.orig"

@@ -35,6 +35,7 @@ EDITION = "edition"
 PAGE_NS = "http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15"
 _PAGE_FILE = re.compile(r"^page_(\d+)\.xml$")
 _RUN_DIR = re.compile(r"^doc(\d+)_p(\d{4})$")
+RUN_IMAGES = ("image.orig", "image.jpg", "image_gateway.jpg")
 LINE_MARGIN = 12          # pixels around a line's box in the crop
 
 
@@ -90,7 +91,14 @@ class Library:
             src = Source(base / "pagexml" / f"page_{page}.xml", base / "images" / f"page_{page}.jpg")
         else:
             d = self._run(reading) / f"doc{VOLUMES[volume]['docid']}_p{page:04d}"
-            src = Source(d / "out.xml", d / "image.jpg")
+            # The page folders name their image by where it came from: image.orig
+            # (Transkribus, seg-fetch), image_gateway.jpg (the hand-off), image.jpg.
+            # Without one, the edition's image of the same page.
+            candidates = [d / name for name in RUN_IMAGES]
+            if self.edition_root:
+                candidates.append(self.edition_root / volume / "images" / f"page_{page}.jpg")
+            image = next((c for c in candidates if c.is_file()), candidates[0])
+            src = Source(d / "out.xml", image)
         if not src.xml.is_file():
             raise NotFound(f"{volume} S. {page}: keine Lesung «{reading}»")
         return src
