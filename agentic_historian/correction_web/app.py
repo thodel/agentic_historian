@@ -7,13 +7,16 @@ GitHub fetches them every hour from ``/api/export`` (thodel/reformation#100).
 
 Two doors, two secrets, both from the environment:
 
-* the page: HTTP Basic with a shared password (``KORREKTUR_PASSWORD``, ≥ 16
-  chars). The user name is recorded as the editor — self-declared, a label and
-  not an identity.
+* the page: HTTP Basic. With personal logins (``users.py``, a ``users.json``
+  beside the database) each person has a name and password of their own, and
+  the name recorded with a save is theirs. Without any, a shared password
+  (``KORREKTUR_PASSWORD``, ≥ 16 chars) and a self-declared name — a label, not
+  an identity. Once the first person is added, the shared password stops working.
 * the export: a bearer token (``KORREKTUR_EXPORT_TOKEN``, ≥ 32 chars) that
   only the GitHub workflow holds. The page password does not open it.
 
-The app refuses to start without either, as ``apertus_web`` does.
+The app refuses to start without a token, or without either kind of login, as
+``apertus_web`` does.
 
 Configuration: ``KORREKTUR_EDITION_ROOT`` (``…/reformation/data/disputation``),
 ``KORREKTUR_RUNS`` (``name=/path/to/run;name2=/path``), ``KORREKTUR_DB``.
@@ -33,7 +36,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from correction_web import pages
+from correction_web import pages, users
 from correction_web.pages import EDITION, VOLUMES, Library, NotFound
 from correction_web.store import Conflict, Store
 
@@ -68,8 +71,10 @@ def parse_runs(spec: str) -> dict[str, Path]:
     return runs
 
 
-def _basic_user(request: Request, password: str) -> str | None:
-    """The user name if the password is right, else None."""
+def _basic_user(request: Request, password: str, directory: users.Directory) -> str | None:
+    """The user name if the login is right, else None.
+
+    Personal logins, once there are any; otherwise the shared password."""
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "basic":
         return None
@@ -77,7 +82,10 @@ def _basic_user(request: Request, password: str) -> str | None:
         user, _, given = base64.b64decode(value, validate=True).decode("utf-8").partition(":")
     except (binascii.Error, UnicodeDecodeError):
         return None
-    if not hmac.compare_digest(given.encode(), password.encode()):
+    if directory.active():
+        name = user.strip().lower()
+        return name if directory.check(name, given) else None
+    if len(password) < 16 or not hmac.compare_digest(given.encode(), password.encode()):
         return None
     return (user.strip() or "unbekannt")[:MAX_EDITOR_CHARS]
 
@@ -98,8 +106,12 @@ def _error(message: str, status: int, **extra) -> JSONResponse:
     return JSONResponse({"error": message, **extra}, status_code=status)
 
 
-def build_app(library: Library | None = None, store: Store | None = None) -> Starlette:
-    password = _secret("KORREKTUR_PASSWORD", 16)
+def build_app(library: Library | None = None, store: Store | None = None,
+              directory: users.Directory | None = None) -> Starlette:
+    directory = directory or users.Directory(users.default_file())
+    # With personal logins the shared password is not needed (and not accepted).
+    password = os.environ.get("KORREKTUR_PASSWORD", "") if directory.active() \
+        else _secret("KORREKTUR_PASSWORD", 16)
     token = _secret("KORREKTUR_EXPORT_TOKEN", 32)
     if library is None:
         root = os.environ.get("KORREKTUR_EDITION_ROOT")
@@ -109,7 +121,7 @@ def build_app(library: Library | None = None, store: Store | None = None) -> Sta
 
     def guarded(handler):
         async def wrapper(request: Request) -> Response:
-            user = _basic_user(request, password)
+            user = _basic_user(request, password, directory)
             if user is None:
                 return Response("Passwort erforderlich.", status_code=401,
                                 headers={"WWW-Authenticate": 'Basic realm="Korrektur", charset="UTF-8"'})
@@ -128,6 +140,9 @@ def build_app(library: Library | None = None, store: Store | None = None) -> Sta
 
     async def index(request: Request) -> Response:
         return HTMLResponse(INDEX_HTML)
+
+    async def whoami(request: Request) -> Response:
+        return JSONResponse({"editor": request.state.editor, "personal": directory.active()})
 
     async def volumes(request: Request) -> Response:
         return JSONResponse([{"id": v, "label": meta["label"], "readings": library.readings(v)}
@@ -233,6 +248,7 @@ def build_app(library: Library | None = None, store: Store | None = None) -> Sta
 
     return Starlette(routes=[
         Route("/", guarded(index), methods=["GET"]),
+        Route("/api/whoami", guarded(whoami), methods=["GET"]),
         Route("/api/volumes", guarded(volumes), methods=["GET"]),
         Route("/api/pages", guarded(page_list), methods=["GET"]),
         Route("/api/page", guarded(page), methods=["GET"]),
@@ -242,4 +258,5 @@ def build_app(library: Library | None = None, store: Store | None = None) -> Sta
     ])
 
 
-app = build_app() if os.environ.get("KORREKTUR_PASSWORD") else None
+app = build_app() if (os.environ.get("KORREKTUR_PASSWORD")
+                     or users.Directory(users.default_file()).active()) else None

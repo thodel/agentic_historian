@@ -188,3 +188,46 @@ def test_parse_runs():
     from correction_web.app import parse_runs
     assert {k: str(v) for k, v in parse_runs("carbon=/a; opus=/b ;edition=/c;bad").items()} == \
         {"carbon": "/a", "opus": "/b"}
+
+
+def test_personal_logins_replace_the_shared_password(setup):
+    client, tmp_path = setup
+    from correction_web import users
+    users.set_password(tmp_path / "users.json", "berta", "berta-ihr-passwort")
+    assert client.get("/", auth=AUTH).status_code == 401              # shared password no longer
+    assert client.get("/", auth=("berta", "wrong-password-x")).status_code == 401
+    assert client.get("/", auth=("anna", "berta-ihr-passwort")).status_code == 401
+    assert client.get("/api/whoami", auth=("Berta", "berta-ihr-passwort")).json() == \
+        {"editor": "berta", "personal": True}
+    assert _save(client, "l2", "amen", "Amen", auth=("berta", "berta-ihr-passwort")).status_code == 200
+    p = client.get("/api/page", params={"volume": VOL, "page": 16},
+                   auth=("berta", "berta-ihr-passwort")).json()
+    assert p["lines"][1]["editor"] == "berta"
+    # a new password takes effect without a restart; the old one stops working
+    users.set_password(tmp_path / "users.json", "berta", "ein-neues-passwort")
+    assert client.get("/", auth=("berta", "berta-ihr-passwort")).status_code == 401
+    assert client.get("/", auth=("berta", "ein-neues-passwort")).status_code == 200
+
+
+def test_the_app_starts_on_personal_logins_alone(setup, monkeypatch):
+    _, tmp_path = setup
+    from correction_web import app as appmod, users
+    users.set_password(tmp_path / "users.json", "carla", "carla-ihr-passwort")
+    monkeypatch.delenv("KORREKTUR_PASSWORD")
+    client = TestClient(appmod.build_app())
+    assert client.get("/", auth=("carla", "carla-ihr-passwort")).status_code == 200
+    assert client.get("/", auth=("x", "")).status_code == 401
+
+
+def test_users_file_keeps_hashes_not_passwords(tmp_path):
+    import pytest as _pt
+    from correction_web import users
+    f = tmp_path / "users.json"
+    users.set_password(f, "dora", "dora-ihr-passwort")
+    assert "dora-ihr-passwort" not in f.read_text()
+    assert oct(f.stat().st_mode & 0o777) == "0o600"
+    with _pt.raises(ValueError):
+        users.set_password(f, "Dora Muster", "lang-genug-passwort")
+    with _pt.raises(ValueError):
+        users.set_password(f, "dora", "kurz")
+    assert users.remove(f, "dora") and users.load(f) == {}

@@ -58,6 +58,7 @@
     <button data-c="[...]" title="unleserliches Wort">[...]</button>
   </span>
   <span class="help">Enter speichert und springt weiter · Esc verwirft</span>
+  <span class="help" id="who"></span>
 </header>
 <div id="info"></div>
 <main id="lines"></main>
@@ -209,6 +210,7 @@ function step(d) {
   if (state.pages[i]) { state.page = state.pages[i].page; $("page").value = state.page; loadPage().catch(e => info(e.message, true)); }
 }
 $("prev").onclick = () => step(-1); $("next").onclick = () => step(1);
+api("api/whoami").then(w => { $("who").textContent = `angemeldet als ${w.editor}`; }).catch(() => {});
 loadVolumes().catch(e => info(`Fehler: ${e.message}`, true));
 </script>
 </body>

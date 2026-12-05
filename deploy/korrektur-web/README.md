@@ -34,6 +34,19 @@ Once `/etc/korrektur-web.env` holds the token, put the same value into the refor
 sudo sed -n 's/^KORREKTUR_EXPORT_TOKEN=//p' /etc/korrektur-web.env | gh secret set KORREKTUR_EXPORT_TOKEN --repo thodel/reformation
 ```
 
+## Persönliche Logins
+
+Solange niemand angelegt ist, gilt das gemeinsame Passwort mit einem frei gewählten Namen. Sobald die erste Person angelegt ist, nimmt die Seite **nur noch persönliche Logins** an. Der gespeicherte Name gehört dann wirklich zur Person.
+
+```
+cd /home/dh/agentic_historian/agentic_historian
+../.venv/bin/python -m correction_web.users add anna      # fragt das Passwort zweimal ab (≥ 12 Zeichen)
+../.venv/bin/python -m correction_web.users list
+../.venv/bin/python -m correction_web.users remove anna
+```
+
+Als User `dh` ausführen, dem die Datei `/var/lib/korrektur-web/` gehört. Ein Neustart ist nicht nötig: Die App liest `users.json` neu ein, sobald sich die Datei ändert. Die Datei enthält nur scrypt-Hashes und hat die Rechte 0600.
+
 ## Edition checkout
 
 The app reads a reformation checkout **with** its images (≈ 2 GB). An hourly timer keeps it current:
