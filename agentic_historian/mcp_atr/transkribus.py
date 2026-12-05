@@ -66,7 +66,7 @@ TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
 PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff",
                   "seg-fetch", "seg-upload", "inventory",
-                  "handoff-pull", "external-offline", "uncertain")
+                  "handoff-pull", "external-offline", "uncertain", "corrections-return")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -281,6 +281,10 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
     if step == "uncertain":
         # Which external readings deserve a second look (4.12.2026). Reads only.
         return argv
+    if step == "corrections-return":
+        # Lines corrected on tei back to Transkribus (reformation#101); the
+        # pages come from tei's edition checkout, not from the run.
+        return argv + (["--upload"] if upload else [])
     if step == "inventory":
         # Which pages of Bern_Reformation lie on tei (3.12.2026, Transkribus
         # offline). Read-only; the page caches are not walked over MCP.
@@ -394,7 +398,7 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
 
 def pipeline_job(step: str, run: str, **kw) -> dict:
     argv = pipeline_argv(step, run, **kw)
-    posts = step in ("run", "upload", "external", "seg-upload") and kw.get("upload")
+    posts = step in ("run", "upload", "external", "seg-upload", "corrections-return") and kw.get("upload")
     return {"ok": True, "step": step, "run_dir": str(Path(config.VLM_TEST_ROOT) / run),
             "posts_to_transkribus": bool(posts),
             **jobs.start_and_peek(f"transkribus-{step}", argv)}
