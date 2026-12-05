@@ -1549,6 +1549,11 @@ def build_server(provider=None, auth_settings=None):
           look: ranked by how much the model rewrote the recognition (the one
           feature that predicted Carbon's error, rho 0.71 on 41 measured pages),
           plus every page with a hard sign; uncertain.md/json. Reads only.
+        * ``corrections-return`` — pages corrected on tei (edition checkout,
+          ``source: korrektur:*``) as a new Transkribus version on the one they
+          were corrected on; a page changed in Transkribus meanwhile is reported,
+          never overwritten. Dry run unless ``upload=true``; the run only holds
+          the report.
         * ``inventory`` — which page images of Bern_Reformation lie on tei
           (run folders and dataset trees), per document against the page
           count and status the runs recorded. Read-only, asks no Transkribus.
