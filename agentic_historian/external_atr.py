@@ -290,10 +290,13 @@ def openai_recogniser(*, base_url: Optional[str] = None,
             "no API key — set GEMINI_API_KEY in .env.gpustack. Never on the "
             "command line: argv is in `ps` and in the shell history")
     text, digest = load_prompt(prompt)
-    client = OpenAI(base_url=(base_url or config.GEMINI_BASE_URL),
-                    api_key=key,
-                    timeout=timeout if timeout is not None
-                    else config.GEMINI_TIMEOUT_S)
+    from agentic_historian.gemini_native import NativeGemini
+    # Gemini 4 goes over the native API with cache writes off: from 12.01.2027
+    # a write costs 1.25x input, and a page image is never read twice.
+    client = NativeGemini(OpenAI(base_url=(base_url or config.GEMINI_BASE_URL),
+                                 api_key=key,
+                                 timeout=timeout if timeout is not None
+                                 else config.GEMINI_TIMEOUT_S))
     budget = int(max_tokens if max_tokens is not None
                  else config.GEMINI_MAX_TOKENS)
     effort = (config.GEMINI_REASONING if reasoning is None else reasoning).strip()

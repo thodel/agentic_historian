@@ -58,9 +58,10 @@ def describer(model: str, *, reasoning: Optional[str] = None,
         logger.info(f"[external] {check.line}")
         if check.refused:
             raise RuntimeError(check.line.strip())
+        from agentic_historian.gemini_native import NativeGemini  # Gemini 4: cache writes off
         from openai import OpenAI
-        client = OpenAI(base_url=base_url or config.GEMINI_BASE_URL, api_key=key,
-                        timeout=config.GEMINI_TIMEOUT_S)
+        client = NativeGemini(OpenAI(base_url=base_url or config.GEMINI_BASE_URL, api_key=key,
+                                     timeout=config.GEMINI_TIMEOUT_S))
 
     def describe(doc_id: str, images: list, page_count: int, page_roles=None,
                  prompt_variant: str | None = None) -> dict:
