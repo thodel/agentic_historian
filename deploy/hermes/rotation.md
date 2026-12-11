@@ -70,7 +70,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 | Discord-Token der Anwendung `dh-bot` (`1519706253314756758`) | `openclaw.json` (`channels.discord.token`); evtl. `DISCORD_BOT_TOKEN` in `.env.gpustack` | — wird nicht neu ausgestellt: die Anwendung im Developer Portal **löschen** (Schritt 6) | Portal: die Anwendung ist weg; `curl … /api/v10/users/@me` mit dem alten Wert → 401 |
 | Discord-Token `agentic_historian` (`DISCORD_BOT_TOKEN`) | `/etc/agentic_historian.env`; falls derselbe Wert in `.env.gpustack` stand, kannte OpenClaw ihn | Developer Portal → `agentic_historian` → Bot → Reset Token | `--verify-gone` zeigt `/etc/agentic_historian.env` mit 0; der Bot meldet sich nach dem Neustart an |
 | GPUStack-Key (`GPUSTACK_API_KEY`) | `.env.gpustack` (CLI als `dh`), `/etc/agentic_historian.env` (Bot), `~hermes/.hermes/.env` **zweimal** (`HERMES_CUSTOM_GPUSTACK_UNIBE_CH_API_KEY` und `GPUSTACK_API_KEY`), `openclaw.json` | GPUStack-Oberfläche (gpustack.unibe.ch → API Keys), Konto-Inhaber. **Drei Keys statt einem:** CLI, Bot, Hermes — dann lässt sich einer allein widerrufen | `/v1/models` mit dem alten → 401; `hermes gateway restart`, eine Antwort in Discord; `sudo -n systemctl restart agentic-historian`, `/atr_engines` |
-| GitHub — Token des Queue-Workers | `~hermes/.config/gh/hosts.yml` (`gh auth login`, heute **Tobias' Token, schreibt als `thodel`**); `.openclaw/tmp/.gh_token` | **offen, Entscheid:** eigenes Konto (Maschinenbenutzer) oder GitHub App, siehe unten | `gh auth status` als `hermes` nennt das neue Konto; github.com → Settings → Tokens: der alte ist gelöscht; `api.github.com/user` mit dem alten → 401 |
+| GitHub — Token des Queue-Workers | `~hermes/.config/gh/hosts.yml` (`gh auth login`, **Tobias' Token, schreibt als `thodel`**); `.openclaw/tmp/.gh_token` | Tobias, github.com → Settings → Developer settings → **fine-grained** Token: nur die neun Repos der Queue; Contents, Pull requests, Issues read/write, Metadata read; Ablauf 90 Tage. **Kein eigenes Konto** (Entscheid 11.12.2026, siehe unten) | `gh auth status` als `hermes` nennt `thodel` mit dem neuen Token; github.com → Settings → Tokens: der alte ist gelöscht; `api.github.com/user` mit dem alten → 401 |
 | GitHub-Token des Bots (`GITHUB_TOKEN`) | `/etc/agentic_historian.env`, `.env.gpustack` | github.com → Settings → Developer settings → fine-grained token, nur `GITHUB_OUTPUT_REPO`/`GITHUB_CODE_REPO` | wie oben |
 | Hugging Face (`HF_TOKEN`) | `/etc/agentic_historian.env`, `.env.gpustack` | huggingface.co → Settings → Access Tokens | `https://huggingface.co/api/whoami-v2` mit dem alten → 401 |
 | ATR-Gateway (`ATR_API_KEY`) | `/etc/agentic_historian.env`, `.env.gpustack` | wer das Gateway auf idhefix betreibt (dessen `.env`, serving-atr-inference) | `/train/jobs` am Gateway mit dem alten → 401/403 |
@@ -93,7 +93,22 @@ Anwendung `dh-bot-hermes` und `HLS_BASIC`-Kopien, die nur unter `/home/hermes`
 liegen — **ausser** der Wert ist derselbe wie in `.env.gpustack` (dann zeigt
 ihn `--verify-gone` bei `~hermes/.hermes/.env`).
 
-## GitHub: Konto oder App — der eine offene Entscheid
+## GitHub: Konto oder App — entschieden: keines von beiden (11.12.2026)
+
+Der Queue-Worker schreibt weiter als `thodel`, mit einem **neuen, engen**
+fine-grained Token statt des alten (Zeile oben). Die Vorschläge vom 19.11.
+(Maschinenbenutzer) und unten (App) sind damit verworfen. Das heisst:
+Kommentare und PRs des Workers erscheinen weiter unter Tobias' Namen. Einen
+Merge lösen sie trotzdem nie aus: Der Worker merged nicht, er schlägt vor.
+Den Token als `hermes` setzen, ohne dass er in argv oder im Verlauf steht:
+
+```bash
+sudo -iu hermes
+gh auth login --hostname github.com --git-protocol https --with-token < /dev/stdin   # einfügen, Ctrl-D
+gh auth status
+```
+
+Zur Einordnung, was zur Wahl stand:
 
 | | eigenes Konto (Maschinenbenutzer) | GitHub App |
 |---|---|---|
@@ -103,8 +118,9 @@ ihn `--verify-gone` bei `~hermes/.hermes/.env`).
 | Branch-Schutz, «Review durch Menschen» | wie ein Mensch; der Prüflauf kann das Konto erkennen | wie ein Bot; eigene Regeln möglich |
 | Aufwand jetzt | klein | mittel (Helfer, Schlüssel) |
 
-Beides beendet, dass der Worker als `thodel` schreibt. Danach Tobias' Token
-aus `hosts.yml` von `hermes` entfernen und auf github.com widerrufen.
+Beides hätte beendet, dass der Worker als `thodel` schreibt; gewählt ist der
+dritte Weg, ein neues enges Token im eigenen Konto. Danach das alte Token auf
+github.com widerrufen.
 
 ## Fertig, wenn
 
