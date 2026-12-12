@@ -1,8 +1,9 @@
 # UBELIX, read-only, from the ATR MCP server
 
-Eight tools on the MCP server on tei, `ubelix_queue`, `ubelix_job`,
+Eleven tools on the MCP server on tei, `ubelix_queue`, `ubelix_job`,
 `ubelix_record`, `ubelix_report`, `ubelix_prepared`, `ubelix_checkout`,
-`ubelix_purge_candidates` and `ubelix_purge_plan`, answer "is the training still queued, was
+`ubelix_purge_candidates`, `ubelix_purge_plan`, `ubelix_slurm`, `ubelix_weights` and
+`ubelix_readings`, answer "is the training still queued, was
 it preempted, what does its log say, what did the rescore measure" from a cloud
 session (#674, #301). Until now each of those questions
 cost a round trip through a person: copy a command, run it on submit02, paste
@@ -30,6 +31,9 @@ tei sends. The script understands these requests:
 | `checkout` | `~/training-atr-models`: HEAD, uncommitted files, and the distance to `origin/main` by `git ls-remote` — nothing is fetched |
 | `purge-candidates <share\|scratch> <statuses> [YYYY-MM-DD]` | what a clean-up of `jobs/*/data` would take and what it protects, with the reason (#824): `python3 ~/training-atr-models/ubelix/plan_purge.py --json --jobs-root <root> --status <statuses> [--ended-before <date>]` (training-atr-models#387). `share` is `training_folder/jobs` on the research storage, `scratch` is `runs/jobs`; statuses are `failed`, `cancelled`, `completed`. Never `--write` |
 | `plan <purge-YYYYMMDDTHHMMSSZ>` | `~/ubelix/plans/<name>.json` with its sha256, `plan_purge.py --verify` on it, and the tail of each `~/ubelix/logs/purge-*.out` whose head names this plan (the `apply_purge.sh` runs) |
+| `slurm <slurm id> [lines]` | `sacct -j <id> -u $USER -X` (name, state, submit, start, end, elapsed, exit), the tail of `~/ubelix/logs/*-<id>.out` (at most 200 lines), and the trainer record ids that log names (#937) |
+| `weights <job id>` | the record's `share_copy`; `runs/trained/<model_id>` (files, bytes, newest file + 30 days as `purge_after`) against `…/Textrecognition_Training/trained-ubelix/<model_id>` file by file, and a verdict `safe`/`incomplete`/`scratch_only`/`share_only`/`missing` (#938) |
+| `readings <set>` | `eval_sets/<set>/evalset.json` with the md5 of `data/val.jsonl` recomputed; for each `readings/*.json` and each `runs/jobs/evalset-<set>/report_*.json` still on scratch: samples, CER, WER, engine, model (#939). A set is a name, no slash |
 
 Anything else exits 2 having run nothing. A stolen MCP token therefore costs
 reading the queue, the trainer's records and the clean-up plans, never

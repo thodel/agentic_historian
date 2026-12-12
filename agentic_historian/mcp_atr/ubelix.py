@@ -39,6 +39,7 @@ PURGE_ROOT_RE = re.compile(r"^(share|scratch)$")
 STATUSES_RE = re.compile(r"^(failed|cancelled|completed)(,(failed|cancelled|completed)){0,2}$")
 DATE_RE = re.compile(r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]$")
 PLAN_RE = re.compile(r"^purge-[0-9]{8}T[0-9]{6}Z$")
+SET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$")
 #: An ssh destination: ``host``, ``user@host`` or an alias from ~/.ssh/config.
 #: Never anything ssh would read as an option.
 HOST_RE = re.compile(r"^(?!-)[A-Za-z0-9._-]{1,64}(@[A-Za-z0-9._-]{1,253})?$")
@@ -264,5 +265,44 @@ def purge_plan(name: str) -> dict:
     """A written plan, its sha256 and verification, and the runs that applied it."""
     try:
         return _parsed(_call("plan", validate_plan(name), cap=MAX_PLAN_CHARS))
+    except UbelixError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# ── #942: the checks that cost a person a round trip ─────────────────────────
+
+def validate_set(name: str) -> str:
+    if not isinstance(name, str) or not SET_RE.match(name):
+        raise UbelixError(f"not an evaluation set name: {name!r} (e.g. federal-minutes)")
+    return name
+
+
+def slurm(slurm_id, lines: Optional[int] = None) -> dict:
+    """Any job by its Slurm number (#937): ``sacct`` state and exit, the tail of
+    its log ``~/ubelix/logs/<name>-<id>.out``, and the trainer record ids it names."""
+    try:
+        request = ["slurm", validate_slurm_id(slurm_id)]
+        if lines is not None:
+            request.append(str(max(1, min(int(lines), MAX_LINES))))
+        return _parsed(_call(*request))
+    except (UbelixError, TypeError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def weights(record_id: str) -> dict:
+    """Are a run's weights safe (#938): scratch directory and its purge date, the
+    copy on the share compared file by file, and the record's ``share_copy``."""
+    try:
+        return _parsed(_call("weights", validate_record(record_id)))
+    except UbelixError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def readings(name: str) -> dict:
+    """What an evaluation set holds (#939): ``evalset.json`` with its md5
+    rechecked, and samples, CER, engine and model of every reading and of every
+    report still on scratch."""
+    try:
+        return _parsed(_call("readings", validate_set(name), cap=MAX_PLAN_CHARS))
     except UbelixError as exc:
         return {"ok": False, "error": str(exc)}

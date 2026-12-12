@@ -6,7 +6,7 @@ Installed as the forced command of one key in ``~/.ssh/authorized_keys``::
     restrict,command="$HOME/bin/atr-mcp-ro" ssh-ed25519 AAAA… atr-mcp@tei
 
 sshd then runs this script whatever the client asked for, and puts the request
-in ``SSH_ORIGINAL_COMMAND``. Eight requests are understood, all read-only:
+in ``SSH_ORIGINAL_COMMAND``. Eleven requests are understood, all read-only:
 
 * ``queue`` — this user's jobs in ``squeue``, with Slurm's start estimate.
 * ``job <slurm id>`` — ``sacct -D`` for one job, preemptions and requeues included.
@@ -31,6 +31,18 @@ in ``SSH_ORIGINAL_COMMAND``. Eight requests are understood, all read-only:
 * ``plan <purge-YYYYMMDDTHHMMSSZ>`` — a plan a person wrote with
   ``plan_purge.py --write``: its content and sha256, ``plan_purge.py --verify``
   on it, and the log of each ``apply_purge.sh`` run that executed it.
+
+* ``slurm <slurm id> [lines]`` — any job by its Slurm number (#937): ``sacct``
+  state and exit, the tail of its ``~/ubelix/logs/<name>-<id>.out``, and the
+  trainer record ids the log names, so ``record`` can follow without a person
+  reading the log for them.
+* ``weights <job id>`` — are a run's weights safe (#938): the model directory
+  under ``runs/trained`` with its files and the date the scratch purge reaches
+  it, the copy under ``trained-ubelix`` on the share compared file by file, and
+  the record's ``share_copy`` (training-atr-models#443).
+* ``readings <set>`` — what an evaluation set under ``eval_sets/`` holds (#939):
+  ``evalset.json`` with its md5 rechecked, and per reading on the share and per
+  report still on scratch its samples, CER, engine and model.
 
 Nothing here deletes, submits or writes: a plan is written and applied by a
 person on the login node, one line each.
@@ -68,6 +80,11 @@ DATE_RE = re.compile(r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]$")
 #: A plan as ``plan_purge.py --write`` names it, without ``.json``. No slash and
 #: no dot, so it names a file in the plans directory and nothing else.
 PLAN_RE = re.compile(r"^purge-[0-9]{8}T[0-9]{6}Z$")
+#: An evaluation set by name, as ``materialize_benchmark.sbatch`` names its
+#: directory under ``eval_sets/``. No slash, no leading dot.
+SET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$")
+#: A trainer record id anywhere in a log line (``RECORD_RE`` without anchors).
+RECORD_IN_TEXT_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-[a-z0-9][a-z0-9._-]{0,120}")
 
 MAX_LINES = 200
 DEFAULT_LINES = 40
@@ -85,7 +102,10 @@ TAIL_BYTES = 256 * 1024
 #: open job.json on UBELIX for them, because this filter dropped them.
 RECORD_FIELDS = ("id", "status", "stage", "host", "created_at", "updated_at",
                  "finished_at", "error", "metrics",
-                 "registration", "promoted", "promotion_reason")
+                 "registration", "promoted", "promotion_reason",
+                 # where the register stage copied the weights on the share, or
+                 # why it could not (training-atr-models#443; #938)
+                 "share_copy")
 
 REFUSED = 2
 
@@ -128,6 +148,13 @@ def share_jobs_root() -> Path:
     override = os.environ.get("ATR_MCP_RO_SHARE_JOBS")
     return Path(override) if override else Path(
         "/storage/research/wbkolleg_dh_1/Textrecognition_Training/training_folder/jobs")
+
+
+def research_root() -> Path:
+    """The training directory on the research storage, as the login node mounts it."""
+    override = os.environ.get("ATR_MCP_RO_RESEARCH")
+    return Path(override) if override else Path(
+        "/storage/research/wbkolleg_dh_1/Textrecognition_Training")
 
 
 def plans_root() -> Path:
@@ -457,8 +484,243 @@ def plan(name: str) -> int:
     return 0
 
 
+# ── #937: any job by its Slurm number ────────────────────────────────────────
+
+#: How far into a log the record ids are looked for: the sbatch files name the
+#: job on their first lines (``== job …``, ``== attempt 1 — job …``, ``== prepared: …``).
+LOG_HEAD_IDS_BYTES = 64 * 1024
+MAX_IDS = 8
+
+
+def slurm_log(slurm_id: str):
+    """``~/ubelix/logs/<name>-<id>.out`` (``#SBATCH --output=…/%x-%j.out``), found
+    by the number, not the name: the caller knows the number."""
+    try:
+        found = sorted(p for p in logs_root().glob("*-%s.out" % slurm_id) if p.is_file())
+    except OSError:
+        return None
+    return found[0] if found else None
+
+
+def record_ids(text: str) -> list:
+    """Trainer record ids a log names, in order of first mention."""
+    out = []
+    for match in RECORD_IN_TEXT_RE.finditer(text):
+        rid = match.group(0).rstrip("._-")
+        if RECORD_RE.match(rid) and rid not in out:
+            out.append(rid)
+        if len(out) >= MAX_IDS:
+            break
+    return out
+
+
+def slurm(slurm_id: str, lines: int) -> int:
+    out = {"slurm_id": slurm_id, "slurm": None, "log": None, "record_ids": []}
+    code, text = capture(["sacct", "-j", slurm_id, "-u", user(), "-X", "-n", "-P",
+                          "--format=JobName,State,Submit,Start,End,Elapsed,ExitCode"])
+    first = text.strip().splitlines()[0] if text.strip() else ""
+    parts = first.split("|")
+    keys = ("name", "state", "submit", "start", "end", "elapsed", "exit")
+    if len(parts) == len(keys):
+        out["slurm"] = dict(zip(keys, parts))
+    elif first:
+        out["slurm"] = {"raw": first[:200]}
+    log = slurm_log(slurm_id)
+    if log is not None:
+        try:
+            with log.open("rb") as fh:
+                head = fh.read(LOG_HEAD_IDS_BYTES).decode("utf-8", "replace")
+            last = tail(log, lines)
+            out["log"] = {"path": str(log), "bytes": log.stat().st_size, "tail": last}
+            out["record_ids"] = record_ids(head + "\n" + "\n".join(last))
+        except OSError as exc:
+            out["log"] = {"path": str(log), "error": "unreadable: %s" % exc}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+# ── #938: are the weights safe ───────────────────────────────────────────────
+
+#: UBELIX purges scratch files 30 days after they were last touched.
+PURGE_DAYS = 30
+MAX_INVENTORY_FILES = 2000
+
+
+def inventory(root: Path) -> tuple:
+    """``({relative path: bytes}, newest mtime)`` of the regular files under
+    ``root``; the same rule as ``atr_training.share_backup.inventory``."""
+    files, newest = {}, 0.0
+    for path in sorted(root.rglob("*")):
+        if len(files) >= MAX_INVENTORY_FILES:
+            break
+        try:
+            if path.is_file() and not path.is_symlink():
+                st = path.stat()
+                files[path.relative_to(root).as_posix()] = st.st_size
+                newest = max(newest, st.st_mtime)
+        except OSError:
+            continue
+    return files, newest
+
+
+def difference(source: dict, copy: dict) -> list:
+    """``atr_training.share_backup.difference``: missing, unexpected, other size."""
+    problems = ["missing " + n for n in sorted(set(source) - set(copy))]
+    problems += ["unexpected " + n for n in sorted(set(copy) - set(source))]
+    problems += ["%s: %d bytes, not %d" % (n, copy[n], source[n])
+                 for n in sorted(set(source) & set(copy)) if source[n] != copy[n]]
+    return problems
+
+
+def _iso(ts: float) -> str:
+    import datetime
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def weights(record_id: str) -> int:
+    import datetime
+    try:
+        raw = json.loads((jobs_root() / record_id / "job.json").read_text())
+    except FileNotFoundError:
+        print(json.dumps({"id": record_id, "error": "no such record"}))
+        return 1
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"id": record_id, "error": "unreadable: %s" % exc}))
+        return 1
+    request = raw.get("request") if isinstance(raw.get("request"), dict) else {}
+    model_id = request.get("model_id")
+    out = {"id": record_id, "status": raw.get("status"), "model_id": model_id,
+           "share_copy": raw.get("share_copy"), "scratch": None, "share": None}
+    if not isinstance(model_id, str) or not re.match(r"^[a-z0-9][a-z0-9._-]{0,120}$", model_id):
+        out["error"] = "the record names no model_id"
+        print(json.dumps(out, ensure_ascii=False))
+        return 1
+    scratch_dir = runs_root() / "trained" / model_id
+    share_dir = research_root() / "trained-ubelix" / model_id
+    src = copy = None
+    if scratch_dir.is_dir():
+        src, newest = inventory(scratch_dir)
+        purge = (datetime.datetime.fromtimestamp(newest, datetime.timezone.utc)
+                 + datetime.timedelta(days=PURGE_DAYS)) if newest else None
+        out["scratch"] = {"path": str(scratch_dir), "files": len(src),
+                          "bytes": sum(src.values()),
+                          "newest": _iso(newest) if newest else None,
+                          "purge_after": purge.strftime("%Y-%m-%d") if purge else None}
+    if share_dir.is_dir():
+        copy, _ = inventory(share_dir)
+        out["share"] = {"path": str(share_dir), "files": len(copy), "bytes": sum(copy.values())}
+    if src is not None and copy is not None:
+        problems = difference(src, copy)
+        out["share"]["difference"] = problems[:50]
+        out["verdict"] = "safe" if not problems and src else "incomplete"
+    elif copy is not None:
+        out["verdict"] = "share_only" if copy else "missing"
+    elif src is not None:
+        out["verdict"] = "scratch_only"
+    else:
+        out["verdict"] = "missing"
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+# ── #939: what an evaluation set holds ───────────────────────────────────────
+
+#: A reading or report larger than this is not opened (examples, raw lines);
+#: it is listed with its size.
+MAX_READING_BYTES = 20 * 1024 * 1024
+MAX_MD5_BYTES = 512 * 1024 * 1024
+#: Step 3 of an external-reference measurement writes these beside the
+#: readings (training-atr-models#430); they are named, not read as readings.
+RESULT_NAMES = re.compile(r"^(tau|contamination|margin-[a-z0-9._-]+)\.json$")
+
+
+def engine_of(report: dict):
+    """The engine a report came from, read as ``measure_scorer_tau`` reads it."""
+    if report.get("engine"):
+        return str(report["engine"])
+    if "adapter" in report or "base_model" in report:
+        return "vlm"
+    if "checkpoint" in report or "beam_size" in report:
+        return "trocr"
+    return None
+
+
+def summary(path: Path) -> dict:
+    row = {"name": path.name[:-len(".json")]}
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        row["error"] = "unreadable: %s" % exc
+        return row
+    raw_lines = path.with_name(path.name[:-len(".json")] + ".raw.jsonl")
+    row["raw_jsonl"] = raw_lines.is_file()
+    row["modified"] = _iso(path.stat().st_mtime)
+    if size > MAX_READING_BYTES:
+        row["error"] = "larger than %d MB, not opened" % (MAX_READING_BYTES // 1024 // 1024)
+        return row
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        row["error"] = "unreadable: %s" % exc
+        return row
+    if not isinstance(report, dict):
+        row["error"] = "not a report"
+        return row
+    for key in ("samples", "cer", "wer", "length_ratio", "truncated_cer"):
+        if isinstance(report.get(key), (int, float)):
+            row[key] = report[key]
+    row["engine"] = engine_of(report)
+    for key in ("adapter", "checkpoint", "model", "model_id", "label"):
+        if isinstance(report.get(key), str):
+            row["model"] = report[key][-160:]
+            break
+    return row
+
+
+def readings(name: str) -> int:
+    import datetime
+    root = research_root() / "eval_sets" / name
+    if not root.is_dir():
+        print(json.dumps({"set": name, "error": "no such set under eval_sets/"}))
+        return 1
+    out = {"set": name, "path": str(root), "evalset": None, "readings": [],
+           "results": [], "scratch_reports": []}
+    try:
+        meta = json.loads((root / "evalset.json").read_text())
+        keep = ("lines", "documents", "chars", "val_jsonl_md5", "revision", "built",
+                "code_commit")
+        out["evalset"] = {k: meta.get(k) for k in keep if k in meta}
+        val = root / "data" / "val.jsonl"
+        if val.is_file() and val.stat().st_size <= MAX_MD5_BYTES:
+            digest = hashlib.md5()
+            with val.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
+            out["evalset"]["val_jsonl_md5_now"] = digest.hexdigest()
+            out["evalset"]["md5_matches"] = digest.hexdigest() == meta.get("val_jsonl_md5")
+    except (OSError, ValueError) as exc:
+        out["evalset"] = {"error": "unreadable: %s" % exc}
+    for path in sorted((root / "readings").glob("*.json")) if (root / "readings").is_dir() else []:
+        if RESULT_NAMES.match(path.name):
+            out["results"].append({"name": path.name, "modified": _iso(path.stat().st_mtime)})
+        else:
+            out["readings"].append(summary(path))
+    scratch = jobs_root() / ("evalset-" + name)
+    if scratch.is_dir():
+        for path in sorted(scratch.glob("report_*.json")):
+            row = summary(path)
+            purge = (datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc)
+                     + datetime.timedelta(days=PURGE_DAYS))
+            row["purge_after"] = purge.strftime("%Y-%m-%d")
+            row["copied"] = (root / "readings" / path.name).is_file()
+            out["scratch_reports"].append(row)
+    print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
 VERBS = ("`queue`, `job ID`, `record ID [lines]`, `report ID [label]`, `prepared ID`, "
-         "`checkout`, `purge-candidates share|scratch STATUSES [DATE]`, `plan NAME`")
+         "`checkout`, `purge-candidates share|scratch STATUSES [DATE]`, `plan NAME`, "
+         "`slurm ID [lines]`, `weights ID`, `readings SET`")
 
 
 def main() -> int:
@@ -490,6 +752,15 @@ def main() -> int:
         return purge_candidates(args[0], args[1], args[2] if len(args) == 3 else None)
     if verb == "plan" and len(args) == 1 and PLAN_RE.match(args[0]):
         return plan(args[0])
+    if verb == "slurm" and len(args) in (1, 2) and SLURM_ID_RE.match(args[0]):
+        if len(args) == 2 and not LINES_RE.match(args[1]):
+            return refuse("lines must be a number")
+        lines = min(MAX_LINES, max(1, int(args[1]))) if len(args) == 2 else DEFAULT_LINES
+        return slurm(args[0], lines)
+    if verb == "weights" and len(args) == 1 and RECORD_RE.match(args[0]):
+        return weights(args[0])
+    if verb == "readings" and len(args) == 1 and SET_RE.match(args[0]):
+        return readings(args[0])
     return refuse("not one of " + VERBS)
 
 

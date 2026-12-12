@@ -289,7 +289,7 @@ def build_server(provider=None, auth_settings=None):
             "much as one that reads badly. "
             "ubelix_queue, ubelix_job, ubelix_record, ubelix_report, ubelix_prepared and ubelix_checkout read UBELIX's "
             "Slurm queue, the trainer's records and their evaluation reports there; "
-            "ubelix_purge_candidates and ubelix_purge_plan read clean-up plans; "
+            "ubelix_purge_candidates and ubelix_purge_plan read clean-up plans; ubelix_slurm reads any job's state, log tail and trainer ids by its Slurm number, ubelix_weights says whether a run's weights are safe on the share and when scratch purges them, ubelix_readings lists an evaluation set's readings with samples and CER; "
             "none of them can submit, cancel or delete — a person runs the one line. "
             "gt_survey reads a GitHub or Zenodo source and drafts a register entry; "
             "gt_import imports only a source already in the register (gt_sources), "
@@ -1355,6 +1355,41 @@ def build_server(provider=None, auth_settings=None):
         one ``removed``/``skip`` line per entry. Read-only.
         """
         return ubelix.purge_plan(name)
+
+    @server.tool()
+    def ubelix_slurm(slurm_id: str, lines: Optional[int] = None) -> dict:
+        """Any UBELIX job by the number ``sbatch`` printed (#937): the ``sacct``
+        state, start, end and exit; the tail of its Slurm log
+        ``~/ubelix/logs/<name>-<id>.out`` (``lines``, default 40, at most 200);
+        and ``record_ids``, the trainer record ids the log names, so
+        ``ubelix_record``/``ubelix_weights`` can follow. Use it to say why a job
+        failed, and which record a ``train.sbatch`` job belongs to. Read-only.
+        """
+        return ubelix.slurm(slurm_id, lines)
+
+    @server.tool()
+    def ubelix_weights(record_id: str) -> dict:
+        """Are a finished run's weights safe from the scratch purge (#938)?
+
+        Reads the model directory under ``runs/trained/<model_id>`` (files, bytes,
+        ``purge_after``: newest file + 30 days) and the copy under
+        ``trained-ubelix/<model_id>`` on the research share, compares them file by
+        file, and hands out the record's ``share_copy`` (training-atr-models#443).
+        ``verdict``: ``safe`` (copy complete), ``incomplete``, ``scratch_only``,
+        ``share_only`` or ``missing``. Read-only: a person copies.
+        """
+        return ubelix.weights(record_id)
+
+    @server.tool()
+    def ubelix_readings(set_name: str) -> dict:
+        """What an evaluation set under ``eval_sets/`` holds (#939), e.g.
+        ``federal-minutes``: ``evalset`` (lines, documents, chars, the md5 of
+        ``val.jsonl`` and whether the file still matches it); ``readings`` on the
+        share and ``scratch_reports`` not yet copied (with ``purge_after``), each
+        with samples, CER, WER, engine and model; ``results`` (tau, margin,
+        contamination files). Read-only.
+        """
+        return ubelix.readings(set_name)
 
     # ── foreign ground truth: survey anything, import only the register ─────
     # (training-atr-models#200, through the gateway's /train/gt/*)
