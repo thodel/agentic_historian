@@ -1560,10 +1560,15 @@ class ModelVerdict:
         if self.fits is None:
             return (f"?  {self.model}: {getattr(head, 'reason', '') or 'unknown'} "
                     "— running anyway")
+        # An "ok" from the formula can still meet a 503 (serving-atr-inference#294),
+        # so the line says when the number is not the gateway's.
+        needs = _mib(head.needed_mib)
+        if getattr(head, "need_source", None) == "formula":
+            needs += " (our formula; the gateway named no figure)"
         if self.fits:
-            return (f"ok {self.model}: needs {_mib(head.needed_mib)}, "
+            return (f"ok {self.model}: needs {needs}, "
                     f"{_mib(head.free_mib)} free on {where}")
-        lines = [f"NO {self.model}: needs {_mib(head.needed_mib)} on {where}, "
+        lines = [f"NO {self.model}: needs {needs} on {where}, "
                  f"{_mib(head.free_mib)} free — {_mib(head.shortfall_mib)} short"]
         if getattr(head, "ours", None):
             held = " · ".join(f"{o.service or 'pid ' + str(o.pid)} {_mib(o.used_mib)}"
@@ -1651,14 +1656,21 @@ def preflight(models: Sequence[str], probe: dict | None = None,
 
     One probe for every model, not one each: ``gpu_headroom`` says why — asking
     the gateway twice for the same two reports is two chances for them to
-    disagree.
+    disagree. What a launch *needs* is the gateway's to say, so each model is also
+    asked about with a dry run (``POST /headroom``), and the local formula stands in
+    where the gateway names no figure (serving-atr-inference#294).
 
     ``headroom`` is the seam the tests use. Never raises: a preflight that
     throws is one that gets taken out, and ``gpu_headroom`` already answers
     "could not tell" as ``fits=None``.
     """
     if headroom is None:
-        from utils.atr_gpu import gpu_headroom as headroom
+        from functools import partial
+
+        from headroom_lease import need_reader
+        from utils.atr_gpu import gpu_headroom
+
+        headroom = partial(gpu_headroom, ask_need=need_reader())
     if probe is None:
         try:
             from mcp_atr.server import gateway_probe

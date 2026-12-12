@@ -22,11 +22,16 @@ the bare weight figure, is what a preflight has to compare against. For
 15848 MiB the failed launch of 2026-09-21 named.
 
 Those constants are **mirrored** from ``serving-atr-inference``'s
-``manager.MIN_HEADROOM`` and ``RESERVE_MB``. Mirrored, because this repo cannot
-import that one, and named here so the duplication is visible: if the gateway
-changes its threshold and this file does not, the preflight becomes a preflight
-that lies, which is worse than none. :func:`needed_mib` carries the arithmetic
-alone so a drift is one edit and one test, not a search.
+``manager.MIN_HEADROOM`` and ``RESERVE_MB``, because this repo cannot import that
+one. A mirror goes stale: with serving-atr-inference#294 a model with a
+``vram_measured`` block is refused below its *measured* need where that is the
+larger number (15203 + 2048 MiB for ``qwen3vl-medieval-german-v3``, not 13800 +
+2048), and that depends on the context length, the venv and the card — nothing to
+restate here. So a caller that is about to act on the answer hands
+:func:`gpu_headroom` an ``ask_need``, and the gateway states its own threshold
+(``POST /headroom`` with ``dry_run``, :func:`headroom_lease.need_reader`).
+:func:`needed_mib` is the fallback for a gateway that cannot be asked, and
+``Headroom.need_source`` says which of the two a number is.
 
 **What is in the way** is not one number either. Memory on the card belongs to
 somebody, and only some of those somebodies may ever be asked to give it back:
@@ -50,6 +55,7 @@ that waves through the launch it was built to catch.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 __all__ = ["Headroom", "Occupant", "gpu_headroom", "headroom_report", "needed_mib"]
@@ -70,11 +76,13 @@ OWN_UNIT_PREFIXES = ("atr-",)
 
 
 def needed_mib(vram_mb: int) -> int:
-    """The gateway's own refusal threshold for a model of this size.
+    """The gateway's refusal threshold for a model nobody has measured.
 
     One function, because it is the single place where this repo restates an
     arithmetic that lives in another one. ``12000 -> 15848``, which is the number
-    the cold start of 2026-09-21 printed.
+    the cold start of 2026-09-21 printed. For a model with a ``vram_measured``
+    block the gateway may ask for more (serving-atr-inference#294), so this is
+    the fallback, and the gateway's own figure goes before it.
     """
     return math.ceil(vram_mb * MIN_HEADROOM) + RESERVE_MB
 
@@ -107,8 +115,11 @@ class Headroom:
     #: From ``gpu_affinity``. None when the registry does not pin the model to a
     #: card, in which case this module will not guess which one it lands on.
     card: int | None = None
+    #: The gateway's threshold where it was asked and named one, else
     #: :func:`needed_mib` of the model's ``vram_mb``. None when unknown.
     needed_mib: int | None = None
+    #: Which of the two it is: ``"gateway"`` or ``"formula"``. None without a need.
+    need_source: str | None = None
     free_mib: int | None = None
     #: How much is missing. 0 when it fits, None when the question is unanswered.
     shortfall_mib: int | None = None
@@ -151,6 +162,7 @@ class Headroom:
             "model": self.model,
             "card": self.card,
             "needed_mib": self.needed_mib,
+            "need_source": self.need_source,
             "free_mib": self.free_mib,
             "shortfall_mib": self.shortfall_mib,
             "fits": self.fits,
@@ -238,13 +250,20 @@ def _gateway_residents(gpu: dict, card: dict, card_index: int,
     return False, held, [str(r.get("id")) for r in residents]
 
 
-def gpu_headroom(model_id: str, probe: dict | None = None) -> Headroom:
+def gpu_headroom(model_id: str, probe: dict | None = None,
+                 ask_need: Callable[[str], int | None] | None = None) -> Headroom:
     """Whether ``model_id`` fits on its card right now.
 
     ``probe`` is a :func:`mcp_atr.server.gateway_probe` result. Passing one in is
     the normal case — the caller has just taken it, and asking the gateway twice
     for the same two reports would be two chances for them to disagree. Omitted,
     one is taken here.
+
+    ``ask_need`` asks the gateway what a launch of the model needs, and returns
+    None when it named no figure; then, and without it, :func:`needed_mib` is
+    used. Asked only for a model that is listed and declares a ``vram_mb``: for
+    any other the gateway has no figure either. It must not raise
+    (:func:`headroom_lease.need_reader` does not).
 
     Never raises. Every way of not knowing ends in ``fits=None`` with a ``reason``
     that says which one, because the alternative — an exception on the preflight
@@ -270,11 +289,18 @@ def gpu_headroom(model_id: str, probe: dict | None = None) -> Headroom:
 
     vram_mb = spec.get("vram_mb") or 0
     card_index = spec.get("gpu_affinity")
-    need = needed_mib(vram_mb) if vram_mb > 0 else None
+    need = source = None
+    if vram_mb > 0:
+        need = ask_need(model_id) if ask_need is not None else None
+        source = "gateway" if need is not None else "formula"
+        if need is None:
+            need = needed_mib(vram_mb)
+    origin = ("the gateway's own threshold" if source == "gateway"
+              else f"vram_mb {vram_mb} x {MIN_HEADROOM} + {RESERVE_MB}")
 
     if gpu is None:
         return Headroom(model=model_id, card=card_index, needed_mib=need,
-                        registered=True,
+                        need_source=source, registered=True,
                         reason="/gpu did not answer; free memory is unknown, "
                                "which is not the same as sufficient")
     if need is None:
@@ -282,14 +308,15 @@ def gpu_headroom(model_id: str, probe: dict | None = None) -> Headroom:
                         reason=f"{model_id} declares no vram_mb; "
                                "how much it needs is unrecorded, not zero")
     if card_index is None:
-        return Headroom(model=model_id, needed_mib=need, registered=True,
+        return Headroom(model=model_id, needed_mib=need,
+                        need_source=source, registered=True,
                         reason=f"{model_id} has no gpu_affinity; which card it "
                                "lands on is the ModelManager's choice at launch")
 
     card = _card(gpu, card_index)
     if card is None:
         return Headroom(model=model_id, card=card_index, needed_mib=need,
-                        registered=True,
+                        need_source=source, registered=True,
                         reason=f"/gpu reports no card {card_index} on "
                                f"{gpu.get('host') or 'the serving host'}")
 
@@ -297,7 +324,8 @@ def gpu_headroom(model_id: str, probe: dict | None = None) -> Headroom:
     free = int(card.get("memory_free_mib") or 0)
     resident, evictable, evicted = _gateway_residents(gpu, card, card_index, model_id)
     if resident:
-        return Headroom(model=model_id, card=card_index, needed_mib=need, free_mib=free,
+        return Headroom(model=model_id, card=card_index, needed_mib=need,
+                        need_source=source, free_mib=free,
                         shortfall_mib=0, fits=True, registered=True,
                         ours=ours, theirs=theirs,
                         reason=f"{model_id} is already resident on gpu {card_index}")
@@ -307,12 +335,10 @@ def gpu_headroom(model_id: str, probe: dict | None = None) -> Headroom:
     if fits and evictable and free < need:
         reason = (f"{model_id} fits on gpu {card_index} once the gateway evicts "
                   f"{', '.join(evicted)}: needs {need} MiB "
-                  f"(vram_mb {vram_mb} x {MIN_HEADROOM} + {RESERVE_MB}), "
-                  f"{free} MiB free + {evictable} MiB evictable")
+                  f"({origin}), {free} MiB free + {evictable} MiB evictable")
     elif fits:
         reason = (f"{model_id} fits on gpu {card_index}: needs {need} MiB "
-                  f"(vram_mb {vram_mb} x {MIN_HEADROOM} + {RESERVE_MB}), "
-                  f"{free} MiB free")
+                  f"({origin}), {free} MiB free")
     else:
         biggest = max(ours, key=lambda o: o.used_mib, default=None)
         holding = (f"; our largest is {biggest.label}" if biggest
@@ -322,10 +348,10 @@ def gpu_headroom(model_id: str, probe: dict | None = None) -> Headroom:
                     f"{', '.join(sorted({o.service or '?' for o in theirs}))}"
                     if theirs else "")
         reason = (f"{model_id} does not fit on gpu {card_index}: needs {need} MiB "
-                  f"(vram_mb {vram_mb} x {MIN_HEADROOM} + {RESERVE_MB}), "
-                  f"{free} MiB free, short {shortfall} MiB{holding}{not_ours}")
+                  f"({origin}), {free} MiB free, short {shortfall} MiB{holding}{not_ours}")
 
-    return Headroom(model=model_id, card=card_index, needed_mib=need, free_mib=free,
+    return Headroom(model=model_id, card=card_index, needed_mib=need,
+                        need_source=source, free_mib=free,
                     shortfall_mib=shortfall, fits=fits, registered=True,
                     ours=ours, theirs=theirs, reason=reason)
 
