@@ -223,6 +223,21 @@ OAuth state lives in `<checkout>/agentic_historian/data/mcp_oauth.json`, mode
 not there and never will be — they live five minutes, and a lost one costs a
 retry.
 
+### The veto report (#941)
+
+`veto_report` reads the bot's fusion records (`<doc>_pipeline.json`) and returns
+`eval/veto_report.py`'s table for a period by date: document ids and reading
+keys, never document text. By default it reads `config.OUTPUTS_DIR` of the
+checkout the service runs from. If that is not the bot's checkout, point it at
+the bot's output directory in `/etc/atr-mcp.env`:
+
+```
+ATR_MCP_VETO_OUTPUTS=/home/dh/agentic_historian/agentic_historian/data/outputs
+```
+
+The service needs read access there. Under `ProtectHome=read-only` reading is
+allowed; it writes nothing.
+
 ### Revoking access
 
 ```bash
