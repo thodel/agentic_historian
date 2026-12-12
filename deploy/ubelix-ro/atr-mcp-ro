@@ -675,6 +675,13 @@ def summary(path: Path) -> dict:
         if isinstance(report.get(key), (int, float)):
             row[key] = report[key]
     row["engine"] = engine_of(report)
+    # A report by level (measure_party.py, training-atr-models#432: gt-line,
+    # gt-page, blla-page) has no CER of its own at the top; each level has one.
+    if isinstance(report.get("levels"), list):
+        keep = ("level", "n", "ref_chars", "cer", "length_ratio", "collapsed<1/3",
+                "runaway>1.5x", "failed", "sec_per_item")
+        row["levels"] = [{k: lv[k] for k in keep if k in lv}
+                         for lv in report["levels"][:8] if isinstance(lv, dict)]
     for key in ("adapter", "checkpoint", "model", "model_id", "label"):
         if isinstance(report.get(key), str):
             row["model"] = report[key][-160:]
@@ -705,6 +712,20 @@ def readings(name: str) -> int:
             out["evalset"]["md5_matches"] = digest.hexdigest() == meta.get("val_jsonl_md5")
     except (OSError, ValueError) as exc:
         out["evalset"] = {"error": "unreadable: %s" % exc}
+    # A page set (build_page_benchmark.py) records its draws in
+    # vlm-pages-<side>/benchmark.json instead of an evalset.json.
+    draws = []
+    for bench in sorted(root.glob("vlm-pages-*/benchmark.json")):
+        try:
+            rec = json.loads(bench.read_text())
+            draws.append({k: rec.get(k) for k in ("set", "side", "documents", "pages",
+                                                  "samples", "draw_md5") if k in rec})
+        except (OSError, ValueError) as exc:
+            draws.append({"path": str(bench), "error": "unreadable: %s" % exc})
+    if draws:
+        out["draws"] = draws
+        if isinstance(out["evalset"], dict) and "error" in out["evalset"]:
+            out["evalset"] = None
     for path in sorted((root / "readings").glob("*.json")) if (root / "readings").is_dir() else []:
         if RESULT_NAMES.match(path.name):
             out["results"].append({"name": path.name, "modified": _iso(path.stat().st_mtime)})

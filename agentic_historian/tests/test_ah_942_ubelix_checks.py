@@ -377,3 +377,25 @@ def test_tei_sends_heldout_and_refuses_a_bad_id(configured, monkeypatch):
     assert ubelix.heldout(TRAINER_ID)["clean"] is True
     assert seen[0][-2:] == ["heldout", TRAINER_ID]
     assert ubelix.heldout("../x")["ok"] is False and len(seen) == 1
+
+
+def test_a_report_by_level_hands_out_each_levels_cer(node):
+    """measure_party.py (training-atr-models#432) writes no top-level CER, one per
+    level; on 12.12.2026 ubelix_readings showed its reports without a number."""
+    root = node.research / "eval_sets" / "german-medieval-v1"
+    (root / "readings").mkdir(parents=True)
+    (root / "vlm-pages-test").mkdir()
+    (root / "vlm-pages-test" / "benchmark.json").write_text(json.dumps(
+        {"set": "german-medieval-v1", "side": "test", "documents": 200, "pages": 695,
+         "draw_md5": "a1482502deadbeef", "page_digest": "x"}))
+    (root / "readings" / "party-base.vlm-pages-test.json").write_text(json.dumps(
+        {"model": "/home/tobias/atr-cache/party/model.safetensors", "levels": [
+            {"level": "gt-line", "n": 15674, "cer": 0.21, "length_ratio": 0.98, "failed": 0},
+            {"level": "blla-page", "n": 695, "cer": 0.34, "runaway>1.5x": 12, "sec_per_item": 31.2}]}))
+    out = answer(node("readings german-medieval-v1"))
+    party = out["readings"][0]
+    assert [lv["level"] for lv in party["levels"]] == ["gt-line", "blla-page"]
+    assert party["levels"][0]["cer"] == 0.21 and party["levels"][1]["runaway>1.5x"] == 12
+    assert out["draws"] == [{"set": "german-medieval-v1", "side": "test", "documents": 200,
+                             "pages": 695, "draw_md5": "a1482502deadbeef"}]
+    assert out["evalset"] is None                          # a page set has no evalset.json
