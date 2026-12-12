@@ -306,3 +306,12 @@ def readings(name: str) -> dict:
         return _parsed(_call("readings", validate_set(name), cap=MAX_PLAN_CHARS))
     except UbelixError as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def heldout(record_id: str) -> dict:
+    """Is a run held out from every registered evaluation set (#940)? The
+    training's ``heldout_boundary.py --job`` on UBELIX, verdict and lines."""
+    try:
+        return _parsed(_call("heldout", validate_record(record_id)))
+    except UbelixError as exc:
+        return {"ok": False, "error": str(exc)}

@@ -49,11 +49,11 @@ def node(tmp_path):
     logs.mkdir()
     research.mkdir()
 
-    def run(request):
+    def run(request, extra=None):
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "USER": "th19c587", "HOME": str(tmp_path),
                "ATR_MCP_RO_JOBS": str(jobs), "ATR_MCP_RO_RUNS": str(runs),
                "ATR_MCP_RO_LOGS": str(logs), "ATR_MCP_RO_RESEARCH": str(research),
-               "SSH_ORIGINAL_COMMAND": request}
+               "SSH_ORIGINAL_COMMAND": request, **(extra or {})}
         return subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True,
                               text=True, timeout=60, check=False)
 
@@ -291,3 +291,89 @@ def test_tei_refuses_before_ssh(configured, monkeypatch, call, bad):
 def test_both_sides_use_the_same_set_pattern():
     theirs = re.search(r'SET_RE = re\.compile\(r"([^"]+)"\)', SCRIPT.read_text()).group(1)
     assert ubelix.SET_RE.pattern == theirs
+
+
+# ── #940 heldout ─────────────────────────────────────────────────────────────
+
+CLEAN_OUT = (f"clean: {TRAINER_ID}\n"
+             "  7566 of 7566 entries name a document; none reserved\n"
+             "  manifest pages_train.lst: 7566 entries, 7566 name a document; "
+             "reserved_pages in the record: 3711\n"
+             "  registry: 480 documents in german-kurrent-xvi-xix-v1 (130), german-medieval-v1 (350)\n")
+CROSSED_OUT = (f"crossed: {TRAINER_ID}\n  3091 training pages from 345 held-out documents\n")
+
+
+@pytest.fixture
+def heldout_node(node, tmp_path):
+    """apptainer as a stub that logs its argv and answers like the script did on
+    12.12.2026; a checkout with the script, an image file, one record."""
+    repo = tmp_path / "training-atr-models"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "heldout_boundary.py").write_text("# stand-in\n")
+    image = tmp_path / "vlm-train-tf5.sif"
+    image.write_text("")
+    answer = tmp_path / "answer"
+    stub = tmp_path / "bin" / "apptainer"
+    stub.write_text(f'#!/bin/sh\necho "apptainer $*" >> "{tmp_path / "called"}"\n'
+                    f'cat "{answer}"\nexit $(cat "{answer}.code")\n')
+    stub.chmod(0o755)
+    _record(node)
+    orig = node
+
+    def run(request, out=CLEAN_OUT, code=0):
+        answer.write_text(out)
+        (tmp_path / "answer.code").write_text(str(code))
+        return orig(request, {"ATR_MCP_RO_REPO": str(repo), "ATR_MCP_RO_SIF": str(image)})
+
+    run.called, run.repo, run.image, run.jobs = node.called, repo, image, node.jobs
+    return run
+
+
+def test_heldout_clean_is_clean_and_runs_one_fixed_argv(heldout_node, monkeypatch):
+    out = answer(heldout_node("heldout " + TRAINER_ID))
+    assert out["verdict"] == "clean" and out["clean"] is True and out["exit"] == 0
+    assert out["lines"][1].strip() == "7566 of 7566 entries name a document; none reserved"
+    called = heldout_node.called.read_text().strip()
+    assert called == ("apptainer exec --bind /storage --bind /scratch --bind /rs_scratch "
+                      f"{heldout_node.image} /opt/vlm-train/bin/python "
+                      f"{heldout_node.repo}/scripts/heldout_boundary.py --job "
+                      f"{heldout_node.jobs / TRAINER_ID}")
+
+
+def test_heldout_crossed_is_not_clean(heldout_node):
+    out = answer(heldout_node("heldout " + TRAINER_ID, CROSSED_OUT, 1))
+    assert out["verdict"] == "crossed" and out["clean"] is False and out["exit"] == 1
+
+
+def test_an_answer_that_is_not_a_verdict_is_not_clean(heldout_node):
+    done = heldout_node("heldout " + TRAINER_ID, "Traceback: boom\n", 0)
+    out = json.loads(done.stdout)
+    assert out["verdict"] is None and out["clean"] is False and done.returncode == 1
+
+
+def test_heldout_of_an_unknown_record_runs_nothing(heldout_node):
+    out = answer(heldout_node("heldout 20260101T000000Z-nope"))
+    assert out["error"] == "no such record" and not heldout_node.called.exists()
+
+
+def test_heldout_without_the_image_says_so(heldout_node):
+    heldout_node.image.unlink()
+    assert "no training image" in answer(heldout_node("heldout " + TRAINER_ID))["error"]
+
+
+@pytest.mark.parametrize("request_", ["heldout", "heldout ../x", "heldout " + TRAINER_ID + " x",
+                                      "heldout 1;id"])
+def test_malformed_heldout_requests_are_refused(node, request_):
+    done = node(request_)
+    assert done.returncode == 2 and "refused" in done.stderr
+
+
+def test_tei_sends_heldout_and_refuses_a_bad_id(configured, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ubelix.subprocess, "run", lambda argv, **kw: (
+        seen.append(list(argv)),
+        subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"verdict": "clean", "clean": True}),
+                                    stderr=""))[1])
+    assert ubelix.heldout(TRAINER_ID)["clean"] is True
+    assert seen[0][-2:] == ["heldout", TRAINER_ID]
+    assert ubelix.heldout("../x")["ok"] is False and len(seen) == 1

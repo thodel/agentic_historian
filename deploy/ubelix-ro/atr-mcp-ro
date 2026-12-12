@@ -6,7 +6,7 @@ Installed as the forced command of one key in ``~/.ssh/authorized_keys``::
     restrict,command="$HOME/bin/atr-mcp-ro" ssh-ed25519 AAAA… atr-mcp@tei
 
 sshd then runs this script whatever the client asked for, and puts the request
-in ``SSH_ORIGINAL_COMMAND``. Eleven requests are understood, all read-only:
+in ``SSH_ORIGINAL_COMMAND``. Twelve requests are understood, all read-only:
 
 * ``queue`` — this user's jobs in ``squeue``, with Slurm's start estimate.
 * ``job <slurm id>`` — ``sacct -D`` for one job, preemptions and requeues included.
@@ -43,6 +43,11 @@ in ``SSH_ORIGINAL_COMMAND``. Eleven requests are understood, all read-only:
 * ``readings <set>`` — what an evaluation set under ``eval_sets/`` holds (#939):
   ``evalset.json`` with its md5 rechecked, and per reading on the share and per
   report still on scratch its samples, CER, engine and model.
+
+* ``heldout <job id>`` — is a run held out from every registered evaluation
+  set (#940): the checkout's ``scripts/heldout_boundary.py --job`` in the
+  training image, its verdict (``clean``, ``crossed``, ``uncheckable``, ``gone``)
+  and its lines. The rule lives in that script; this hands its answer on.
 
 Nothing here deletes, submits or writes: a plan is written and applied by a
 person on the login node, one line each.
@@ -718,9 +723,54 @@ def readings(name: str) -> int:
     return 0
 
 
+# ── #940: is a run held out ──────────────────────────────────────────────────
+
+#: Measured on submit02, 12.12.2026: 3.0 s for a 7,566-page manifest, most of
+#: it the container start. Well inside tei's 30 s ssh timeout.
+HELDOUT_TIMEOUT_S = 25
+VERDICTS = ("clean", "crossed", "uncheckable", "gone")
+
+
+def training_image() -> Path:
+    """The image ``atr_training`` runs in (it needs pydantic, the host has none)."""
+    override = os.environ.get("ATR_MCP_RO_SIF")
+    return Path(override) if override else Path.home() / "ubelix" / "vlm-train-tf5.sif"
+
+
+def heldout(record_id: str) -> int:
+    job_dir = jobs_root() / record_id
+    if not (job_dir / "job.json").is_file():
+        print(json.dumps({"id": record_id, "error": "no such record"}))
+        return 1
+    script = repo_root() / "scripts" / "heldout_boundary.py"
+    if not script.is_file():
+        print(json.dumps({"id": record_id, "error": "no scripts/heldout_boundary.py in %s"
+                                                    % repo_root()}))
+        return 1
+    image = training_image()
+    if not image.is_file():
+        print(json.dumps({"id": record_id, "error": "no training image at %s" % image}))
+        return 1
+    argv = ["apptainer", "exec", "--bind", "/storage", "--bind", "/scratch",
+            "--bind", "/rs_scratch", str(image), "/opt/vlm-train/bin/python",
+            str(script), "--job", str(job_dir)]
+    code, out, err = capture_all(argv, timeout=HELDOUT_TIMEOUT_S)
+    lines = out.strip().splitlines()
+    first = lines[0] if lines else ""
+    verdict = first.split(":", 1)[0].strip() if ":" in first else None
+    answer = {"id": record_id, "exit": code,
+              "verdict": verdict if verdict in VERDICTS else None,
+              "clean": code == 0 and verdict == "clean",
+              "lines": [l.rstrip() for l in lines[:20]]}
+    if err.strip():
+        answer["stderr"] = err.strip()[-1500:]
+    print(json.dumps(answer, ensure_ascii=False))
+    return 0 if answer["verdict"] else 1
+
+
 VERBS = ("`queue`, `job ID`, `record ID [lines]`, `report ID [label]`, `prepared ID`, "
          "`checkout`, `purge-candidates share|scratch STATUSES [DATE]`, `plan NAME`, "
-         "`slurm ID [lines]`, `weights ID`, `readings SET`")
+         "`slurm ID [lines]`, `weights ID`, `readings SET`, `heldout ID`")
 
 
 def main() -> int:
@@ -761,6 +811,8 @@ def main() -> int:
         return weights(args[0])
     if verb == "readings" and len(args) == 1 and SET_RE.match(args[0]):
         return readings(args[0])
+    if verb == "heldout" and len(args) == 1 and RECORD_RE.match(args[0]):
+        return heldout(args[0])
     return refuse("not one of " + VERBS)
 
 
