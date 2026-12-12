@@ -77,6 +77,7 @@ from mcp_atr import jobs                     # noqa: E402
 from mcp_atr import lineset                  # noqa: E402
 from mcp_atr import transkribus              # noqa: E402
 from mcp_atr import ubelix                   # noqa: E402
+from mcp_atr import veto                     # noqa: E402
 from utils import atr_gpu                   # noqa: E402
 
 #: Per-request budget for the gateway probes in :func:`gateway_models`. Three run
@@ -289,7 +290,7 @@ def build_server(provider=None, auth_settings=None):
             "much as one that reads badly. "
             "ubelix_queue, ubelix_job, ubelix_record, ubelix_report, ubelix_prepared and ubelix_checkout read UBELIX's "
             "Slurm queue, the trainer's records and their evaluation reports there; "
-            "ubelix_purge_candidates and ubelix_purge_plan read clean-up plans; ubelix_slurm reads any job's state, log tail and trainer ids by its Slurm number, ubelix_weights says whether a run's weights are safe on the share and when scratch purges them, ubelix_readings lists an evaluation set's readings with samples and CER; "
+            "ubelix_purge_candidates and ubelix_purge_plan read clean-up plans; ubelix_slurm reads any job's state, log tail and trainer ids by its Slurm number, ubelix_weights says whether a run's weights are safe on the share and when scratch purges them, ubelix_readings lists an evaluation set's readings with samples and CER; veto_report reads the scorer veto from the fusion records on tei; "
             "none of them can submit, cancel or delete — a person runs the one line. "
             "gt_survey reads a GitHub or Zenodo source and drafts a register entry; "
             "gt_import imports only a source already in the register (gt_sources), "
@@ -1390,6 +1391,23 @@ def build_server(provider=None, auth_settings=None):
         contamination files). Read-only.
         """
         return ubelix.readings(set_name)
+
+    @server.tool()
+    def veto_report(since: Optional[str] = None, until: Optional[str] = None,
+                    margin: Optional[float] = None) -> dict:
+        """The scorer veto in production (#941, #875): how often it fires, on
+        which engines and readings, and how many readings lie just under the margin.
+
+        Reads the bot's fusion records (``<doc>_pipeline.json``) on tei, modified
+        in ``[since, until)`` — ``YYYY-MM-DD`` or ``YYYY-MM-DDTHH:MM``, local time;
+        the margin rose from 2.5 to 3.0 on 2026-11-24 (#902). ``margin`` defaults
+        to ``FUSION_VETO_MARGIN``. The answer is ``eval.veto_report``'s table:
+        ``pages_with_scorer``, ``pages_with_veto``, ``by_engine``, ``by_reading``,
+        ``gap_histogram``, ``near_margin`` (at most 50, total in
+        ``near_margin_total``). Document ids and reading keys only, no text.
+        Distance to the fusion is agreement, never quality. Read-only.
+        """
+        return veto.report(since, until, margin)
 
     # ── foreign ground truth: survey anything, import only the register ─────
     # (training-atr-models#200, through the gateway's /train/gt/*)
