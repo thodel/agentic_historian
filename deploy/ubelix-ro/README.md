@@ -100,7 +100,8 @@ curl -fsSL -o ~/bin/atr-mcp-ro https://raw.githubusercontent.com/thodel/agentic_
 chmod 755 ~/bin/atr-mcp-ro && sha256sum ~/bin/atr-mcp-ro | cut -c1-12
 ```
 
-The version with `purge-candidates` and `plan` (#824) prints `a7e3e48f6af3`.
+The version with `slurm`, `weights` and `readings` (#942) prints `f1de2ef90cb8`;
+the one with `purge-candidates` and `plan` (#824) printed `a7e3e48f6af3`.
 Its two verbs also need training-atr-models#387 in `~/training-atr-models`
 (`git -C ~/training-atr-models pull -q`); without it `purge-candidates` answers
 that the checkout predates it.
