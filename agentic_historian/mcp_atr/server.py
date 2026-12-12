@@ -290,7 +290,7 @@ def build_server(provider=None, auth_settings=None):
             "much as one that reads badly. "
             "ubelix_queue, ubelix_job, ubelix_record, ubelix_report, ubelix_prepared and ubelix_checkout read UBELIX's "
             "Slurm queue, the trainer's records and their evaluation reports there; "
-            "ubelix_purge_candidates and ubelix_purge_plan read clean-up plans; ubelix_slurm reads any job's state, log tail and trainer ids by its Slurm number, ubelix_weights says whether a run's weights are safe on the share and when scratch purges them, ubelix_readings lists an evaluation set's readings with samples and CER; veto_report reads the scorer veto from the fusion records on tei; "
+            "ubelix_purge_candidates and ubelix_purge_plan read clean-up plans; ubelix_slurm reads any job's state, log tail and trainer ids by its Slurm number, ubelix_weights says whether a run's weights are safe on the share and when scratch purges them, ubelix_readings lists an evaluation set's readings with samples and CER; ubelix_heldout checks a run against the held-out registry; veto_report reads the scorer veto from the fusion records on tei; "
             "none of them can submit, cancel or delete — a person runs the one line. "
             "gt_survey reads a GitHub or Zenodo source and drafts a register entry; "
             "gt_import imports only a source already in the register (gt_sources), "
@@ -1391,6 +1391,21 @@ def build_server(provider=None, auth_settings=None):
         contamination files). Read-only.
         """
         return ubelix.readings(set_name)
+
+    @server.tool()
+    def ubelix_heldout(record_id: str) -> dict:
+        """Is a UBELIX run held out from every registered evaluation set (#940)?
+
+        Runs training-atr-models' ``scripts/heldout_boundary.py --job`` on the
+        run's train manifest against today's held-out registry, in the training
+        image on the login node (about 3 s). ``verdict``: ``clean`` (no page of a
+        reserved document), ``crossed`` (trained on reserved material — a number
+        on that set is optimistic), ``uncheckable`` or ``gone`` (not clean: nothing
+        was ruled out). ``clean`` is true only for ``clean``; ``lines`` carries the
+        script's explanation. Check this before a run is registered, published or
+        measured as held out. Read-only.
+        """
+        return ubelix.heldout(record_id)
 
     @server.tool()
     def veto_report(since: Optional[str] = None, until: Optional[str] = None,
