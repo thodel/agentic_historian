@@ -103,3 +103,17 @@ class _Rec:
 
     def __init__(self, a, b):
         self.pair = (a, b)
+
+
+def test_a_lazy_party_at_rest_is_not_down():
+    """serving-atr-inference#298 marks a lazy engine; down there is its rest."""
+    import atr_engines
+
+    engines = atr_engines.read_health({"engines": [
+        {"name": "party", "url": "u", "reachable": False, "lazy": True},
+        {"name": "kraken", "url": "u", "reachable": False},
+        {"name": "trocr", "url": "u", "reachable": False, "lazy": "yes"},
+    ]})
+    assert not engines["party"].down
+    assert engines["kraken"].down
+    assert engines["trocr"].down, "only a boolean true makes an engine lazy"
