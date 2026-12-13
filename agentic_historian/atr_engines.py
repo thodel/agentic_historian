@@ -120,6 +120,10 @@ class EngineState:
     url: str = ""
     reachable: Optional[bool] = None
     busy: Optional[bool] = None
+    #: ``residency: lazy`` on the gateway (serving-atr-inference#298): the unit
+    #: is started with the next call and stopped after idle, so ``reachable:
+    #: false`` is its resting state, not an outage. Only ``True`` counts.
+    lazy: Optional[bool] = None
 
     @property
     def down(self) -> bool:
@@ -128,7 +132,7 @@ class EngineState:
         A busy engine is up — it accepted the connection and is working. An
         unmeasured engine is not down; it is unmeasured.
         """
-        return self.reachable is False and not self.busy
+        return self.reachable is False and not self.busy and self.lazy is not True
 
     @property
     def working(self) -> bool:
@@ -156,11 +160,13 @@ def read_health(payload: Any) -> dict[str, EngineState]:
             continue
         reachable = entry.get("reachable")
         busy = entry.get("busy")
+        lazy = entry.get("lazy")
         out[name] = EngineState(
             name=name,
             url=str(entry.get("url") or ""),
             reachable=reachable if isinstance(reachable, bool) else None,
             busy=busy if isinstance(busy, bool) else None,
+            lazy=lazy if isinstance(lazy, bool) else None,
         )
     return out
 
