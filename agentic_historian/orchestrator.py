@@ -170,7 +170,9 @@ def _rerun_kraken_with_model_selection(
             result["error_kraken"] = str(e)
             logger.warning(f"[Phase 3] kraken error: {e}")
 
-    # Also re-run Party/PARY if available (it is model-selected already)
+    # Party/PARY only as the fallback for an empty kraken reading (#945)
+    if result["kraken_transcription"].strip():
+        return result
     try:
         from agent_a.pary_ocr import party_transcribe, _party_available
         if _party_available():
@@ -615,7 +617,7 @@ def run_full_pipeline(
             source_desc_text = ctx.description.get("source_description", "")
             src_json = ctx.description.get("source_json")
             if source_desc_text or src_json:
-                # ── Phase 3: transcribe_dual with concurrent kraken + party fan-out
+                # ── Phase 3: transcribe_dual with kraken; party only if kraken is empty (#945)
                 dual_p3 = transcribe_dual(
                     img,
                     source_description=source_desc_text,

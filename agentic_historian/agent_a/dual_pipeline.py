@@ -465,6 +465,7 @@ def transcribe_dual(
     run_party: bool = True,
     run_hf: bool = False,
     use_llm_reconcile: bool = True,
+    party_always: bool = False,
 ) -> DualTranscriptionResult:
     """
     Multi-pathway HTR/OCR pipeline (3+ paths).
@@ -481,9 +482,17 @@ def transcribe_dual(
         lang:               Language/script code (de, la, fr, etc.)
         run_vlm:            Enable VLM path
         run_kraken:         Enable kraken community model path
-        run_party:          Enable Party/PARY HTR path
+        run_party:          Allow the Party/PARY HTR path. With kraken in the run,
+                            party reads only when kraken came back empty: the
+                            fallback of #945. Measured on the frozen sets
+                            (training-atr-models#432), party behind blla reads
+                            19-37 % CER, above the 15 % line of #909, at 32-55 s a
+                            page; its reading only ever counted when kraken was
+                            empty (`secondary = kraken or party or hf`).
         run_hf:             Enable HuggingFace OCR path
         use_llm_reconcile:  Use LLM for reconciliation (if False, diff-based)
+        party_always:       Run party on every page alongside kraken, as before
+                            #945 (for measurements, not for the pipeline)
 
     Returns:
         DualTranscriptionResult with all transcriptions and reconciliation
@@ -566,39 +575,58 @@ def transcribe_dual(
         fallback = m.kraken_model_for_lang(lang)
         return fallback.model_id if fallback else ""
 
+    def _absorb(rec: RecognitionResult) -> None:
+        result.recognitions.append(rec)
+        # Also populate DualTranscriptionResult fields for backward compat
+        if rec.engine == "vlm":
+            result.vlm_transcription = rec.text
+            result.vlm_score = rec.confidence
+            if not rec.text:
+                result.error_vlm = rec.error
+        elif rec.engine == "kraken":
+            result.kraken_transcription = rec.text
+            if not rec.text:
+                result.error_kraken = rec.error
+        elif rec.engine == "party":
+            result.party_transcription = rec.text
+            if not rec.text:
+                result.error_party = rec.error
+        elif rec.engine == "hf":
+            result.hf_transcription = rec.text
+            result.hf_available = bool(rec.text)
+            if not rec.text:
+                result.error_hf = rec.error
+
+    # #945: party is the fallback for an empty kraken reading. With kraken in
+    # the run it waits for kraken's answer instead of reading every page.
+    party_deferred = run_party and run_kraken and not party_always
+    makers = [_make_run_vlm, _make_run_kraken, _make_run_hf]
+    if not party_deferred:
+        makers.insert(2, _make_run_party)
+
     # Submit all enabled tasks to the thread pool
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {}
-        for maker in [_make_run_vlm, _make_run_kraken, _make_run_party, _make_run_hf]:
+        for maker in makers:
             task = maker()
             if task:
                 futures[pool.submit(task)] = None
 
         for future in as_completed(futures):
             try:
-                rec = future.result()
-                result.recognitions.append(rec)
-                # Also populate DualTranscriptionResult fields for backward compat
-                if rec.engine == "vlm":
-                    result.vlm_transcription = rec.text
-                    result.vlm_score = rec.confidence
-                    if not rec.text:
-                        result.error_vlm = rec.error
-                elif rec.engine == "kraken":
-                    result.kraken_transcription = rec.text
-                    if not rec.text:
-                        result.error_kraken = rec.error
-                elif rec.engine == "party":
-                    result.party_transcription = rec.text
-                    if not rec.text:
-                        result.error_party = rec.error
-                elif rec.engine == "hf":
-                    result.hf_transcription = rec.text
-                    result.hf_available = bool(rec.text)
-                    if not rec.text:
-                        result.error_hf = rec.error
+                _absorb(future.result())
             except Exception as exc:
                 logger.warning(f"[dual_pipeline] Path task failed: {exc}")
+
+    if party_deferred:
+        if result.kraken_transcription.strip():
+            logger.info("[dual_pipeline] party skipped: kraken read the page (#945)")
+        else:
+            logger.info("[dual_pipeline] kraken empty -> party fallback (#945)")
+            try:
+                _absorb(_make_run_party()())
+            except Exception as exc:
+                logger.warning(f"[dual_pipeline] party fallback failed: {exc}")
 
     # ── Reconciliation ────────────────────────────────────────────────────────
     available = [
