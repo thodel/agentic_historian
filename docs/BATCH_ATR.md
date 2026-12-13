@@ -546,10 +546,14 @@ would find out at its cold start — after the share has been walked. Measured
 **The run makes the room itself** (#473, #474). Nobody stops party by hand any
 more:
 
-1. **At the preflight**, before the share is listed, every model that does not
-   fit is asked about with a dry run (`POST /headroom` with `dry_run`). One the
-   gateway can make room for stays in the run; one it cannot is dropped then,
-   with the shortfall, not after 24 minutes of enumeration.
+1. **At the preflight**, before the share is listed, the gateway is asked what
+   each model needs (`needed_mib` of `POST /headroom` with `dry_run`). That is its
+   own threshold, and for a measured model it can lie above `vram_mb × 1.15 +
+   2048`. If the gateway names no figure, that formula is used and the model's
+   line says `our formula`. Every model that does not fit is then asked about
+   with the same dry run. One the gateway can make room for stays in the run; one
+   it cannot is dropped then, with the shortfall, not after 24 minutes of
+   enumeration.
 2. **Right before that model's pass** the run takes a **lease**: the gateway
    stops the idle engines it needs out of the way and holds the lease, not the
    run. Lazy vLLM models the launch would evict anyway are counted as room and

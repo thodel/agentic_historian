@@ -31,12 +31,16 @@ from loguru import logger
 
 import config
 
-__all__ = ["HEARTBEAT_S", "OUTCOMES", "TTL_S", "HeadroomClient", "HeadroomLease",
-           "HeadroomRefused"]
+__all__ = ["HEARTBEAT_S", "NEED_TIMEOUT_S", "OUTCOMES", "TTL_S", "HeadroomClient",
+           "HeadroomLease", "HeadroomRefused", "need_reader"]
 
 #: Vorgaben des Issues: Lease 15 min, Herzschlag alle 5.
 TTL_S = 900.0
 HEARTBEAT_S = 300.0
+
+#: Wie lange der Preflight auf den Bedarf eines Modells wartet. Kürzer als bei der
+#: Lease: hier gibt es einen Ersatz (die Formel), dort nicht.
+NEED_TIMEOUT_S = 15.0
 
 
 #: Wie eine Lease endete, wie der Bericht es sagt (#474). Nur ``restored`` heisst,
@@ -237,6 +241,27 @@ class HeadroomClient:
                                   "before agentic_historian#473)", detail)
         raise HeadroomRefused(self._reason(detail), detail)
 
+    def needed(self, model: str) -> Optional[int]:
+        """Ab wie viel freien MiB das Gateway ``model`` startet — seine eigene Zahl.
+
+        Dieselbe Schwelle, an der es den Start verweigert (serving-atr-inference#294:
+        der gemessene Bedarf, wo er grösser ist als ``vram_mb * 1.15``). Sie steht
+        auch in den beiden 409 — die Karte reicht nicht, oder sie ist verliehen —,
+        denn der Bedarf hängt nicht davon ab, ob gerade Platz ist. None, wenn das
+        Gateway antwortet und keine Zahl nennt. Raises :class:`HeadroomRefused`
+        bei einem Gateway ohne ``/headroom``, und was der Transport wirft.
+        """
+        status, payload = self._request("POST", "/headroom",
+                                        {"model": model, "dry_run": True})
+        detail = self._detail(payload)
+        if status == 404 and "unknown model" not in str(detail):
+            raise HeadroomRefused("this gateway has no /headroom (serving-atr-inference "
+                                  "before agentic_historian#473)", detail)
+        if status not in (200, 409) or not isinstance(detail, dict):
+            return None
+        need = detail.get("needed_mib")
+        return need if type(need) is int and need > 0 else None
+
     def renew(self, lease_id: str) -> None:
         status, payload = self._request("POST", f"/headroom/{lease_id}/renew",
                                         {"ttl_s": self.ttl_s})
@@ -255,3 +280,30 @@ class HeadroomClient:
         if status != 200:
             raise RuntimeError(f"HTTP {status}: {self._reason(self._detail(payload))}")
         return payload if isinstance(payload, dict) else {}
+
+
+def need_reader(client: Optional[HeadroomClient] = None) -> Callable[[str], Optional[int]]:
+    """``ask_need`` für :func:`utils.atr_gpu.gpu_headroom`: fragt, und wirft nie.
+
+    None heisst "keine Zahl vom Gateway", und der Aufrufer rechnet dann selbst. Ist
+    es nicht zu erreichen oder hat es kein ``/headroom``, wird es für die übrigen
+    Modelle nicht mehr gefragt: die Antwort wäre dieselbe, und jede kostete das
+    ganze Timeout.
+    """
+    client = client or HeadroomClient(timeout=NEED_TIMEOUT_S)
+    given_up = False
+
+    def read(model: str) -> Optional[int]:
+        nonlocal given_up
+        if given_up:
+            return None
+        try:
+            return client.needed(model)
+        except Exception as exc:  # noqa: BLE001 — the formula stands in
+            given_up = True
+            logger.warning("headroom: the gateway did not say what {} needs ({}); the "
+                           "preflight uses the local formula, which can be too low for a "
+                           "measured model", model, exc)
+            return None
+
+    return read
