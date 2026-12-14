@@ -320,12 +320,12 @@ def test_allow_trained_on_lets_one_model_through_and_the_report_says_so(tmp_path
     rep = json.loads((tmp_path / "run" / "report.json").read_text())
     h = rep["meta"]["heldout"]["m"]
     assert h["source_datasets"] == ["dh-unibe/image-text_sg-missiven"]
-    assert h["models"]["qline"] == {"status": "overlap", "allowed": True,
+    assert h["models"]["qline"] == {"status": "overlap", "allowed": True, "by": "allow_trained_on",
                                     "datasets": ["dh-unibe/image-text_sg-missiven"]}
     assert h["models"]["kr"]["status"] == "none" and h["models"]["kr"]["allowed"] is False
     assert any("tr — whether it trained on this set is not known (unknown)" in m for m in logs)
     md = (tmp_path / "run" / "report.md").read_text()
-    assert "qline overlap (dh-unibe/image-text_sg-missiven) — allowed" in md
+    assert "qline overlap (dh-unibe/image-text_sg-missiven) — allowed (allow_trained_on)" in md
     assert "tr unknown" in md and "kr none" in md
 
 
@@ -336,3 +336,7 @@ def test_not_held_out_lets_every_model_through(tmp_path):
     rep = json.loads((tmp_path / "run" / "report.json").read_text())
     assert rep["meta"]["not_held_out"] is True
     assert rep["meta"]["heldout"]["m"]["models"]["qline"]["allowed"] is True
+    assert rep["meta"]["heldout"]["m"]["models"]["qline"]["by"] == "--not-held-out"
+    md = (tmp_path / "run" / "report.md").read_text()
+    assert "qline overlap (dh-unibe/image-text_sg-missiven) — not held out (--not-held-out)" in md
+    assert "— allowed" not in md, "an in-domain number is not one someone cleared"

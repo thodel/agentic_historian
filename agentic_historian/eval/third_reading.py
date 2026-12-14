@@ -957,6 +957,68 @@ def report(groups: dict[tuple[str, str], list[Item]], meta: dict) -> dict:
     return out
 
 
+def _admitted(o: dict) -> str:
+    """How an overlapping model got into the report: cleared, or in-domain on purpose."""
+    by = o.get("by")
+    if by == "--not-held-out":
+        return " — not held out (--not-held-out)"
+    if by == "allow_trained_on":
+        return " — allowed (allow_trained_on)"
+    return " — allowed"
+
+
+SELECTION = "selection.json"
+
+
+def _write_selection(out: Path, chosen: dict, max_pages: Optional[int]) -> None:
+    """The pages a reading run chose, per set, so that a later ``--report-only``
+    reports on them and not on whatever its own ``--max-pages`` would choose.
+    Without it, a report-only call that forgot ``--max-pages 100`` scored a
+    100-page run against all 695 pages of its set, 13,446 unread lines as
+    empty (#903, 14.12.2026)."""
+    (out / SELECTION).write_text(json.dumps(
+        {"max_pages": max_pages, "sets": {n: [p.key for p in ps] for n, ps in chosen.items()}},
+        ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _the_runs_selection(out: Path, sets: list[dict], chosen: dict, plan_path: Path,
+                        max_pages: Optional[int], log: Callable[[str], None]) -> dict:
+    """For ``--report-only``: the pages the run chose, from its ``selection.json``.
+
+    Without ``--max-pages`` the run's selection is the selection. With it, the
+    explicit choice stands, and a choice that differs from the run's is said.
+    A run directory from before this file existed keeps the old behaviour.
+    """
+    path = out / SELECTION
+    if not path.is_file():
+        return chosen
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))["sets"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log(f"report-only: {path} is unreadable ({exc}); the pages are chosen as given")
+        return chosen
+    out_chosen = dict(chosen)
+    for s in sets:
+        keys = recorded.get(s["name"])
+        if keys is None:
+            continue
+        if max_pages is None:
+            by_key = {p.key: p for p in load_set(s, plan_path.parent)}
+            missing = [k for k in keys if k not in by_key]
+            if missing:
+                raise PlanError(f"set {s['name']}: {len(missing)} page(s) of the run's {SELECTION} "
+                                f"are not in the set, e.g. {missing[0]}")
+            out_chosen[s["name"]] = [by_key[k] for k in keys]
+            log(f"{s['name']}: report-only on the run's {len(keys)} pages ({path})")
+        else:
+            have = {p.key for p in chosen[s["name"]]}
+            if have != set(keys):
+                log(f"{s['name']}: --max-pages {max_pages} chooses {len(have - set(keys))} page(s) "
+                    f"the run did not read and leaves out {len(set(keys) - have)} it did; "
+                    f"without --max-pages the report uses the run's {len(keys)} pages")
+    return out_chosen
+
+
 def markdown(rep: dict) -> str:
     lines = ["# Third reading (#903)", "",
              f"Hint prompt {rep['meta'].get('hint_version')}; CER/WER whitespace-collapsed, "
@@ -965,7 +1027,7 @@ def markdown(rep: dict) -> str:
              "less; the verdict asks the whole interval to be on one side.", ""]
     for name, h in (rep["meta"].get("heldout") or {}).items():
         said = "; ".join(f"{mid} {o['status']}" + (f" ({', '.join(o['datasets'])})" if o["datasets"] else "")
-                         + (" — allowed" if o["status"] == "overlap" and o.get("allowed") else "")
+                         + (_admitted(o) if o["status"] == "overlap" and o.get("allowed") else "")
                          for mid, o in h["models"].items())
         lines += [f"Held out ({name}, source {', '.join(h['source_datasets']) or 'not named'}): {said}", ""]
     for g in rep["groups"]:
@@ -1097,6 +1159,8 @@ def _run(args, gateway_factory, log) -> int:
             raise PlanError(f"no set named {sorted(wanted)} in the plan")
     levels = LEVELS if args.level == "both" else (args.level,)
     chosen = {s["name"]: spread(load_set(s, plan_path.parent), args.max_pages) for s in sets}
+    if args.report_only:
+        chosen = _the_runs_selection(Path(args.out), sets, chosen, plan_path, args.max_pages, log)
     frozen = {}
     for s in sets:
         f = frozen_set((plan_path.parent / s["pages"]).resolve())
@@ -1151,6 +1215,10 @@ def _run(args, gateway_factory, log) -> int:
         allowed = set(s.get("allow_trained_on") or [])
         for mid, o in over.items():
             o["allowed"] = mid in allowed or bool(args.not_held_out)
+            if o["status"] == "overlap" and o["allowed"]:
+                # Which door it came through: a model heldout_check cleared
+                # is not the same claim as a deliberate in-domain number.
+                o["by"] = "allow_trained_on" if mid in allowed else "--not-held-out"
         heldout[s["name"]] = {"source_datasets": sources, "models": over}
         bad = [f"{mid} ({', '.join(o['datasets'])})" for mid, o in over.items()
                if o["status"] == "overlap" and not o["allowed"]]
@@ -1165,6 +1233,7 @@ def _run(args, gateway_factory, log) -> int:
                 log(f"{s['name']}: {mid} — whether it trained on this set is not known ({o['status']})")
 
     if not args.report_only:
+        _write_selection(out, chosen, args.max_pages)
         reader = Reader(gw, store, workers=args.workers, log=log)
         for s in sets:                    # set by set: one Qwen resident at a time
             arms = resolved[s["name"]]
@@ -1186,6 +1255,12 @@ def _run(args, gateway_factory, log) -> int:
             "frozen_sets": frozen,
             "heldout": heldout, "not_held_out": bool(args.not_held_out)}
     rep = report(groups, meta)
+    for g in rep["groups"]:
+        read = max((a["answered"] for a in g["arms"]), default=0)
+        if read < g["items"]:
+            log(f"{g['set']} {g['level']}: {g['items'] - read} of {g['items']} items have no reading "
+                "in any arm — they count as empty. Report on the pages the run read "
+                "(its --max-pages, or the selection.json a run writes)")
     (out / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "report.md").write_text(markdown(rep), encoding="utf-8")
     log(f"report: {out / 'report.md'}")
