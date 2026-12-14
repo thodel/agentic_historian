@@ -773,3 +773,67 @@ def test_a_frozen_set_without_doc_field_is_flagged(tmp_path):
     assert any("no doc_field" in m for m in logs)
     rep = json.loads((tmp_path / "run" / "report.json").read_text())
     assert rep["groups"][0]["documents"] == 1
+
+
+# ── --report-only reports on the pages the run read ──────────────────────────
+
+def _frozen_plan(tmp_path):
+    root = _frozen(tmp_path)
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"sets": [{"name": "med", "pages": str(root / "data" / "pages"),
+                                          "doc_field": 1, "kraken": "kr", "trocr": "tr",
+                                          "qwen": "qline"}]}))
+    return plan
+
+
+def _read(plan, out, *extra):
+    logs = []
+    args = tr.build_parser().parse_args([str(plan), "--out", str(out), "--level", "line", *extra])
+    tr.run(args, gateway_factory=FakeGateway, log=logs.append)
+    return json.loads((out / "report.json").read_text()), logs
+
+
+def test_a_run_records_the_pages_it_chose(tmp_path):
+    plan = _frozen_plan(tmp_path)
+    rep, _ = _read(plan, tmp_path / "run", "--max-pages", "2")
+    sel = json.loads((tmp_path / "run" / "selection.json").read_text())
+    assert sel["max_pages"] == 2 and sel["sets"]["med"] == rep["meta"]["pages"]["med"]
+    assert len(sel["sets"]["med"]) == 2
+
+
+def test_report_only_without_max_pages_reports_on_the_runs_pages(tmp_path):
+    plan = _frozen_plan(tmp_path)
+    run, _ = _read(plan, tmp_path / "run", "--max-pages", "2")
+    again, logs = _read(plan, tmp_path / "run", "--report-only")
+    assert again["groups"][0]["items"] == run["groups"][0]["items"] == 6, "2 pages of 3 lines"
+    assert again["meta"]["pages"] == run["meta"]["pages"]
+    assert any("report-only on the run's 2 pages" in m for m in logs)
+    assert not any("have no reading" in m for m in logs)
+
+
+def test_report_only_with_another_max_pages_says_it_differs(tmp_path):
+    plan = _frozen_plan(tmp_path)
+    _read(plan, tmp_path / "run", "--max-pages", "2")
+    rep, logs = _read(plan, tmp_path / "run", "--report-only", "--max-pages", "4")
+    assert rep["groups"][0]["items"] == 12, "an explicit --max-pages still stands"
+    assert any("--max-pages 4 chooses 2 page(s) the run did not read" in m for m in logs)
+    assert any("6 of 12 items have no reading in any arm" in m for m in logs)
+
+
+def test_unread_items_are_said_even_without_a_selection(tmp_path):
+    """A run directory from before selection.json: the old behaviour, but said."""
+    plan = _frozen_plan(tmp_path)
+    _read(plan, tmp_path / "run", "--max-pages", "2")
+    (tmp_path / "run" / "selection.json").unlink()
+    rep, logs = _read(plan, tmp_path / "run", "--report-only")
+    assert rep["groups"][0]["items"] == 12
+    assert any("6 of 12 items have no reading in any arm" in m for m in logs)
+
+
+def test_a_selection_naming_a_page_the_set_lacks_is_refused(tmp_path):
+    plan = _frozen_plan(tmp_path)
+    _read(plan, tmp_path / "run", "--max-pages", "2")
+    (tmp_path / "run" / "selection.json").write_text(json.dumps(
+        {"max_pages": 2, "sets": {"med": ["gone.xml"]}}))
+    with pytest.raises(tr.PlanError, match="not in the set, e.g. gone.xml"):
+        _read(plan, tmp_path / "run", "--report-only")

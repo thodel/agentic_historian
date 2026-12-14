@@ -702,6 +702,18 @@ python -m eval.third_reading plan.json --out runs/903                     # the 
 python -m eval.third_reading plan.json --out runs/903 --report-only
 ```
 
+`--report-only` reports on the pages the run read. A reading run writes them
+to `selection.json` in the run directory, and a later `--report-only` without
+`--max-pages` takes them from there. An explicit `--max-pages` still wins, and
+the log says so when it chooses other pages than the run did. A report in
+which items have no reading in any arm says how many: they count as empty.
+On 14.12.2026 a report-only call without `--max-pages 100` scored a 100-page
+run against all 695 pages of its set, at a CER of 0.75 instead of 0.17.
+
+With `--not-held-out`, the report names an overlapping model `not held out
+(--not-held-out)`. A model let through by `allow_trained_on` reads `allowed
+(allow_trained_on)`.
+
 **The Missiven set (1450–1550).** The medieval set is built from the TEI
 edition of the St. Gallen missives (CC-BY-SA-4.0) and its IIIF images.
 `eval/tei_pages.py` writes the pages, a PAGE file with each page's text,
