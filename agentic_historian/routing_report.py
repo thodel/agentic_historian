@@ -480,16 +480,21 @@ def _bucket_order(bucket: tuple) -> tuple:
     return tuple("" if v is None else str(v) for v in bucket)
 
 
-def format_strength_stats(events=None) -> str:
+def format_strength_stats(events=None, *, identities=None) -> str:
     """Bradley–Terry engine strength per bucket, gated on sufficiency.
 
     A bucket below ``MIN_COMPARISONS`` reports *insufficient data* rather than a
     number: a confident-looking strength from three clicks would be worse than
     none, because it would steer model selection on nothing (#335).
+
+    Every model form is resolved to its canonical local id before counting
+    (#952), so one model under several names no longer splits its strength. A
+    form the registry cannot name keeps its own line and is marked
+    *nicht aufgelöst* — a guess would be a worse record than a visible gap.
     """
     from agent_a.preference_strength import MIN_COMPARISONS, compute_strengths
 
-    buckets = compute_strengths(events)
+    buckets = compute_strengths(events, identities=identities)
     if not buckets:
         return ("⚖️ **Engine-Stärke** — noch keine Vergleiche aufgezeichnet. "
                 "Jede Gate-2-Entscheidung liefert sie (#332).")
@@ -507,9 +512,10 @@ def format_strength_stats(events=None) -> str:
                      f"({info['comparisons']:.0f} Vergleiche)")
         ranked = sorted(info["models"].values(), key=lambda s: -s.strength)
         for st in ranked:
+            marker = " ⚠ _nicht aufgelöst_" if st.unresolved else ""
             lines.append(f"  {st.model_id} — Stärke {st.strength:.2f}, "
                          f"P(schlägt Durchschnitt) {st.win_prob_vs_field:.0%} "
-                         f"({st.wins:.1f}/{st.comparisons:.1f})")
+                         f"({st.wins:.1f}/{st.comparisons:.1f}){marker}")
         lines.append("")
     if thin:
         short = ", ".join(
@@ -518,4 +524,8 @@ def format_strength_stats(events=None) -> str:
                                            key=lambda kv: _bucket_order(kv[0])))
         lines.append(f"Noch zu dünn (unter {MIN_COMPARISONS:.0f} Vergleichen, "
                      f"daher keine Schätzung): {short}")
+    if any(st.unresolved for v in ready.values() for st in v["models"].values()):
+        lines.append("⚠ _nicht aufgelöst_: keine Registry-Form — die Stärke "
+                     "deckt nur diese Schreibweise, nicht das ganze Modell "
+                     "(#952).")
     return "\n".join(lines).rstrip()

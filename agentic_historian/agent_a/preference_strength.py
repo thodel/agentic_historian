@@ -28,6 +28,15 @@ Sufficiency
 Below ``MIN_COMPARISONS`` in a bucket the estimate is noise, so the bucket reports
 **insufficient data** rather than a number. A confident-looking strength from three
 clicks would be worse than none — it would steer model selection on nothing.
+
+One model, one name (#952)
+──────────────────────────
+The log carries one model under several forms — the gateway id of an old
+phase, the same id without its engine prefix, a hand-written spelling, the
+local registry id — and used to aggregate on exactly that form. Every form
+is now resolved to its canonical local id before counting
+(:mod:`agent_a.preference_identity`); a form the registry does not know stays
+as written and is flagged ``unresolved`` in the strength report.
 """
 
 from __future__ import annotations
@@ -52,31 +61,42 @@ _EPS = 1e-12
 @dataclass
 class Strength:
     """One model's estimated strength within a bucket."""
-    model_id: str                 # LOCAL id (registry space) when known
+    model_id: str                 # canonical LOCAL id (registry space) when known
     strength: float               # Bradley–Terry strength, normalised to mean 1.0
     wins: float                   # weighted
     comparisons: float            # weighted
     win_prob_vs_field: float      # implied P(beats an average opponent)
+    unresolved: bool = False      # #952: a form the registry cannot name — the
+                                  # strength covers that one form, not the model
 
 
-def _model_key(entry: dict) -> str:
-    """The id to aggregate on: the LOCAL (registry) id when recorded.
+def _entry_key(entry, table) -> str:
+    """The canonical key to aggregate an OFFERED entry under (#952).
 
-    The preference log carries the gateway id (`kraken-early_modern_german`) while
-    the model selector works in local ids (`10.5281/zenodo.15030337`). For kraken
-    the two share no substring, so aggregating on the gateway id would produce a
-    prior that never matches a registry model — silently inert. #332 records
-    ``local_model_id`` for exactly this reason; fall back to the display key only
-    when it is absent (older events).
+    The recorded local id wins when it is known registry space — that is what
+    #332 records it for. Otherwise the display form is resolved through the
+    identity table; a form nobody can resolve stays as written.
     """
-    if not isinstance(entry, dict):
-        return str(entry)
-    local = (entry.get("local_model_id") or "").strip()
-    if local:
-        return local
-    eng = entry.get("engine", "") or ""
-    mid = entry.get("model_id", "") or ""
-    return f"{eng}/{mid}" if mid else eng
+    if isinstance(entry, dict):
+        local = (entry.get("local_model_id") or "").strip()
+        if local:
+            canonical, known = table.resolve(local)
+            if known:
+                return canonical
+    form = _display_key(entry)
+    return table.resolve(form)[0]
+
+
+def _chosen_key(form: str, table, by_display: dict[str, str]) -> str:
+    """The canonical key for a CHOSEN string.
+
+    A choice echoes the display form the gate-2 card showed, so a form that
+    matches an offered display key takes that entry's key — winner and loser of
+    one comparison must live in the same key space, or the comparison is lost.
+    """
+    if form in by_display:
+        return by_display[form]
+    return table.resolve(form)[0]
 
 
 def _display_key(entry) -> str:
@@ -87,21 +107,33 @@ def _display_key(entry) -> str:
     return str(entry)
 
 
-def comparisons_from(events) -> dict[tuple, list[tuple[str, str, float]]]:
-    """``bucket → [(winner, loser, weight), …]`` in LOCAL-id space.
+def comparisons_from(events, *, identities=None) -> dict[tuple, list[tuple[str, str, float]]]:
+    """``bucket → [(winner, loser, weight), …]`` in canonical local-id space.
 
-    A rejection (#333) contributes nothing: the historian said *none* of these is
-    usable, which is a statement about the pool, not a preference between its
-    members.
+    #952: the log carries one model under several forms (the gateway id, the
+    same id without its engine prefix, a hand-written spelling, the DOI) and
+    used to aggregate on the form — one model's strength split across players
+    that never reached MIN_COMPARISONS. Every form is resolved to its canonical
+    local id before counting; a form the registry does not know stays as
+    written.
+
+    ``identities`` is the :class:`agent_a.preference_identity.IdentityTable` to
+    resolve through; ``None`` uses the static registry.
+
+    A rejection (#333) contributes nothing: the historian said *none* of these
+    is usable, which is a statement about the pool, not a preference between
+    its members.
     """
+    from agent_a.preference_identity import default_table
+    table = identities if identities is not None else default_table()
     out: dict[tuple, list] = defaultdict(list)
     for ev in events:
         if getattr(ev, "rejected", False) or not ev.chosen:
             continue
         offered = ev.offered or []
-        by_display = {_display_key(o): _model_key(o) for o in offered}
-        winners = [by_display.get(c, c) for c in ev.chosen]
-        losers = [_model_key(o) for o in offered
+        by_display = {_display_key(o): _entry_key(o, table) for o in offered}
+        winners = [_chosen_key(c, table, by_display) for c in ev.chosen]
+        losers = [_entry_key(o, table) for o in offered
                   if _display_key(o) not in set(ev.chosen)]
         weight = COMBINE_WEIGHT if getattr(ev, "combined", False) else 1.0
         c = ev.criteria or {}
@@ -155,20 +187,28 @@ def bradley_terry(comparisons: list[tuple[str, str, float]]) -> dict[str, float]
     return p
 
 
-def compute_strengths(events=None, *, min_comparisons: float = MIN_COMPARISONS
-                      ) -> dict[tuple, dict]:
+def compute_strengths(events=None, *, min_comparisons: float = MIN_COMPARISONS,
+                      identities=None) -> dict[tuple, dict]:
     """``bucket → {"sufficient": bool, "comparisons": float, "models": {id: Strength}}``.
 
     Buckets below ``min_comparisons`` are returned with ``sufficient=False`` and no
     strengths — visible as "insufficient data" rather than silently absent, so a
     thin bucket is distinguishable from an unseen one.
+
+    ``identities`` is the :class:`agent_a.preference_identity.IdentityTable` every
+    model form is resolved through before counting (#952); ``None`` uses the
+    static registry. A model no table entry knows is estimated as usual but
+    flagged ``unresolved`` — its strength covers that one form only, and the
+    report says so.
     """
+    from agent_a.preference_identity import default_table
     if events is None:
         from preferences import load_preferences
         events = load_preferences()
+    table = identities if identities is not None else default_table()
 
     out: dict[tuple, dict] = {}
-    for bucket, comps in comparisons_from(events).items():
+    for bucket, comps in comparisons_from(events, identities=table).items():
         total = sum(w for _a, _b, w in comps)
         if total < min_comparisons:
             out[bucket] = {"sufficient": False, "comparisons": total, "models": {}}
@@ -188,24 +228,33 @@ def compute_strengths(events=None, *, min_comparisons: float = MIN_COMPARISONS
                 model_id=m, strength=strength, wins=wins.get(m, 0.0),
                 comparisons=seen.get(m, 0.0),
                 win_prob_vs_field=strength / max(strength + field, _EPS),
+                unresolved=not table.is_known(m),
             )
         out[bucket] = {"sufficient": True, "comparisons": total, "models": models}
     return out
 
 
 def prior_scores(events=None, *, cap: float = 0.15,
-                 min_comparisons: float = MIN_COMPARISONS) -> dict[tuple, dict[str, float]]:
+                 min_comparisons: float = MIN_COMPARISONS,
+                 identities=None) -> dict[tuple, dict[str, float]]:
     """``bucket → {local_model_id: additive nudge in [0, cap]}``.
 
     Same shape and cap as the existing win-rate prior, so ``routing_prior`` keeps
-    its guarantee: a script match contributes 0.4 and the nudge is at most 0.15, so
-    the prior can break a near-tie but can never override a real criteria match.
+    its guarantee: a script match contributes 0.4 and the nudge is at most 0.15,
+    so the prior can break a near-tie but can never override a real criteria
+    match.
 
     The nudge is ``P(beats an average opponent) - 0.5``, floored at 0: only an
-    above-average engine is promoted, and nothing is ever demoted on this evidence.
+    above-average engine is promoted, and nothing is ever demoted on this
+    evidence.
+
+    Keys are canonical local ids (#952), which is what makes them match the
+    registry models the selector scores — a nudge filed under a gateway name
+    would be silently inert.
     """
     out: dict[tuple, dict[str, float]] = {}
-    for bucket, info in compute_strengths(events, min_comparisons=min_comparisons).items():
+    for bucket, info in compute_strengths(events, min_comparisons=min_comparisons,
+                                          identities=identities).items():
         if not info["sufficient"]:
             continue
         scores = {}
