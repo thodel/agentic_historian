@@ -986,6 +986,20 @@ def select_tocr_model(
                 reason=reason,
             ))
 
+    # The same additive prior the kraken selector applies (#155), which this
+    # selector never had (#953): the first bucket to reach n>=10 was won by a
+    # TrOCR model 15.5/15.5, and its strength reached no selection. Same cap,
+    # same guarantee — a nudge below a script match, never an override.
+    if getattr(config, "ENABLE_ROUTING_PRIOR", False) and scored:
+        from agent_a.routing_prior import get_prior
+        priors = get_prior(criteria.script, criteria.century, criteria.lang,
+                           [mm.model.model_id for mm in scored])
+        for mm in scored:
+            bonus = priors.get(mm.model.model_id, 0.0)
+            if bonus:
+                mm.score += bonus
+                mm.matched_on.append("prior")
+
     scored.sort(key=lambda x: x.score, reverse=True)
 
     if scored:

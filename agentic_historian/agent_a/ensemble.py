@@ -45,6 +45,50 @@ def pick_score_label(pick) -> str:
     return "ungewertet" if score is None else f"{score:.2f}"
 
 
+def prior_bonuses(ran: list, criteria=None) -> dict:
+    """``model_id → additive prior`` for the picks the selectors never scored (#953).
+
+    A scored pick already carries its prior: ``select_kraken_model`` and
+    ``select_tocr_model`` add it to the score the pick is built from, so adding
+    it here again would count the same evidence twice. The unscored pick is the
+    VLM — ``plan_models`` gives it no match score, and ``rank_candidates`` reads
+    that as no match (#649) — so until now no amount of historian preference
+    could reach it: in the first bucket to pass n>=10 the VLM won 11.5/11.5 and
+    was still never the automatic pick. The nudge keeps the cap (0.15 < a 0.4
+    script match): it breaks near-ties with a weakly matched candidate and
+    cannot override a script match.
+
+    Empty whenever the flag is off, the criteria are blind, or the bucket is
+    below the threshold — the same conditions under which ``get_prior`` is
+    silent for the selectors.
+    """
+    import config
+    if not getattr(config, "ENABLE_ROUTING_PRIOR", False) or criteria is None:
+        return {}
+    unscored = [getattr(p, "model_id", None) for p in ran
+                if getattr(p, "score", None) is None]
+    unscored = [m for m in unscored if m]
+    if not unscored:
+        return {}
+    try:
+        from agent_a.routing_prior import get_prior
+        priors = get_prior(getattr(criteria, "script", None),
+                           getattr(criteria, "century", None),
+                           getattr(criteria, "lang", None), unscored)
+    except Exception as e:                      # noqa: BLE001 — never break selection
+        logger.warning(f"[ensemble] prior unavailable: {e}")
+        return {}
+    # Only the picks asked about: a prior that named a scored model would
+    # otherwise boost it a second time.
+    return {m: float(b) for m, b in priors.items() if b and m in unscored}
+
+
+def selection_label(label: str, bonus: float = 0.0) -> str:
+    """The provenance of a selected reading: its score label, and the prior if
+    one moved it — so the record says what the ranking actually used."""
+    return f"{label} + prior {bonus:.2f}" if bonus else label
+
+
 @dataclass
 class ModelPick:
     """One (engine, model) the ensemble may run.
@@ -508,6 +552,7 @@ def rank_candidates(recognitions: list, ran: list, criteria=None) -> list:
 
     lang = getattr(criteria, "lang", None)
     texts = [t for t, e in (_text_of(rec) for rec, _ in eligible) if t.strip() and not e]
+    bonuses = prior_bonuses(ran, criteria)
 
     def rank(item):
         rec, pick = item
@@ -515,7 +560,8 @@ def rank_candidates(recognitions: list, ran: list, criteria=None) -> list:
         # no match whatever engine it names (#649). The gateway calls its VLM
         # engine by a name one letter longer, so the old engine-name test
         # missed it and would have let a placeholder outrank a measurement.
-        match = pick_match(pick)
+        # Plus the historians' prior where the selectors could not put it (#953).
+        match = pick_match(pick) + bonuses.get(getattr(pick, "model_id", None), 0.0)
         # A candidate that cannot be a reading of this page sorts below EVERY
         # plausible one, whatever its metadata match — the wrong writing system
         # (#358) or a length no transcription of this page could have (#421). It
@@ -839,7 +885,9 @@ def recognize_ensemble(image, criteria, recognize_fn: RecognizeFn, *,
             # and not only into the log. An unscored pick written here as
             # "match score 1.00" states a measurement that was never taken
             # (#649) — and states it about the engine whose reading was chosen.
-            label = pick_score_label(pick)
+            label = selection_label(
+                pick_score_label(pick),
+                prior_bonuses(ran, criteria).get(pick.model_id, 0.0))
             why = (f"no-merge: max pairwise CER {max_cer:.1%} > {no_merge_cer:.1%} — "
                    f"selected {pick.engine}/{pick.model_id} verbatim "
                    f"(match score {label}); not blended")

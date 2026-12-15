@@ -151,7 +151,7 @@ Sensitive commands (`/run`, `/run_agent_a`, `/pull`, `/pull_folder`) are role-ga
 | `ENABLE_VERBOSE_PROGRESS` | Live per-step progress board in Discord (default `false`) |
 | `VERBOSE_PROGRESS_CHANNEL_ID` | Channel for background runs; unset = the invoking channel |
 | `AUTO_RESUME_AFTER_GATE` | Re-run B/C automatically after a gate decision (default `false`) |
-| `ENABLE_ROUTING_PRIOR` | Additive routing prior from historian feedback in model selection (default `false`) |
+| `ENABLE_ROUTING_PRIOR` | Additive routing prior from historian preferences (Bradley–Terry, #335) in kraken **and** TrOCR selection and, for the unscored VLM, in the no-merge pick (#953); capped at 0.15, below a script match, so it breaks near-ties and never overrides (default `false`) |
 | `ORCHESTRATOR_LLM_ENABLED` | Optional LLM-orchestration overlay (`nl_orchestrator` + `orchestrator_llm`), **off by default**; no slash command reaches the planner while it is off (S4, #569) |
 | `KH_BACKEND` | Knowledge-hub store backend (`json` today; QLEVER at WP4) |
 | `ARGUMENT_MODEL` | The model Agent F asks (default: `GPUSTACK_MODEL_TEXT`, i.e. `gpt-oss-120b`); named in `audit.json` → `audit.events` (#812) |
@@ -931,7 +931,7 @@ Honest about its own limits — each of these was a real defect, found live:
 - **Multi-engine ensemble + no-merge band ✅** (#298/#300; one recognition path for `/run` and grouped orders)
 - **Gate-2 voting + preference log ✅** (#313/#332; comparisons only, never text — see *Quality without ground truth*)
 - **Live progress board ✅** (#287/#289; per-candidate events, so an engine failure is visible instead of averaged away)
-- **Measurement layer ✅ as machinery** (#326: coverage, selection agreement, `regret_cer`, Bradley–Terry engine strength) — it needs *votes*, not code: with one manuscript voted on, every figure is still n≈1, and `ENABLE_ROUTING_PRIOR` stays off until preferences span several documents
+- **Measurement layer ✅ as machinery** (#326: coverage, selection agreement, `regret_cer`, Bradley–Terry engine strength) — it needs *votes*, not code. The first campaign (#399, 2026-11-27) took one bucket past n≥10; the prior reaches the selection since #953, and whether it changes a pick is measured, not assumed
 
 ## Roadmap — Phase 1 (in progress)
 
