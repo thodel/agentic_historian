@@ -651,7 +651,7 @@ number, and `score` writes the mean per term and the script's Brier score under
 
 `eval/third_reading.py` asks whether a Qwen fine-tuned on the epoch reads
 better when it gets the classical engines' transcription along with the image.
-It compares seven arms on the same lines, against ground truth:
+It compares eight arms on the same lines, against ground truth:
 
 | arm | what it is |
 |---|---|
@@ -660,8 +660,16 @@ It compares seven arms on the same lines, against ground truth:
 | B | the vote of A1 and A2 (`fusion.fuse`, no LLM arbitration) |
 | C | the Qwen, image only, with its own prompt |
 | B3 | the vote of A1, A2 and C |
+| D1 | the Qwen with image and A1 alone as a hint, in D's wording |
 | D | the Qwen with image and B as a hint |
 | D2 | D′: the Qwen with image, A1 and A2 as two hints |
+
+**TrOCR is optional.** A set without `trocr` reads A1, C and D1 only. Every
+input then comes from a model whose held-out status the plan can show; the
+medieval TrOCR's cannot be shown (it records no training data, and its card
+names the Königsfelden charters). TrOCR is also by far the slowest arm. A2, B,
+B3, D and D2 need it and are left out of such a set's report, not scored as
+empty. D1 against D says what TrOCR adds to the hint.
 
 It measures at two levels:
 
@@ -770,7 +778,7 @@ python -m eval.third_reading plan.json --out runs/903-lines --level line --max-p
 
 - Readings go to `readings.jsonl` as they come, keyed by item, arm and
   settings. The settings are the model, the level, the pixel budget, the prompt
-  and, for D/D2, `HINT_VERSION`.
+  and, for D1/D/D2, `HINT_VERSION`.
 - A stopped run resumes where it stopped.
 - A failed call is asked again on the next run.
 - If an engine fails on a page, the Qwen arms skip that page until the engine
@@ -810,8 +818,10 @@ report counts what the vote did per fused line: `vote`, `no-merge:<engine>`,
 - per arm: corpus CER and WER (whitespace collapsed, case and punctuation
   kept), length ratio, empty and truncated answers, seconds and tokens;
 - a 95 % interval from resampling documents;
-- the paired differences D−B, D−C, D2−B, D2−C, B3−B and C−B on the same
-  resamples;
-- the anchoring of D and D2: with a right hint, whether the Qwen kept it or
+- the paired differences D−B, D−C, D2−B, D2−C, B3−B and C−B, every arm
+  against A1, and D1−C and D−D1, on the same resamples (only between arms
+  the set reads);
+- the anchoring of D1, D and D2 (D1 against kraken's reading): with a right
+  hint, whether the Qwen kept it or
   broke it; with a wrong hint, whether it copied it or fixed it, and whether
   its CER was better or worse than the hint's.
