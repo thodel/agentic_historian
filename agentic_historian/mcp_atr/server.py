@@ -1377,7 +1377,9 @@ def build_server(provider=None, auth_settings=None):
         ``trained-ubelix/<model_id>`` on the research share, compares them file by
         file, and hands out the record's ``share_copy`` (training-atr-models#443).
         ``verdict``: ``safe`` (copy complete), ``incomplete``, ``scratch_only``,
-        ``share_only`` or ``missing``. Read-only: a person copies.
+        ``share_only`` or ``missing``. A copy published from may differ in
+        ``README.md``, ``LICENSE`` and ``metadata.json``: those are listed under
+        ``card_changes`` and are no reason for ``incomplete``. Read-only: a person copies.
         """
         return ubelix.weights(record_id)
 

@@ -577,6 +577,27 @@ def difference(source: dict, copy: dict) -> list:
     return problems
 
 
+#: What ``publish_to_hub.py`` writes into a weights directory it publishes:
+#: the model card over the trainer's, a licence beside it, and ``metadata.json``
+#: with the push recorded. A copy on the share that was published from differs
+#: from scratch in exactly these, and that is not a short copy: on 15.12.2026
+#: ``ladder-med-qwen35-9b-v2`` read "incomplete" for its card alone.
+CARD_FILES = frozenset({"README.md", "LICENSE", "metadata.json"})
+
+
+def split_card(source: dict, copy: dict) -> tuple:
+    """``(weight problems, card changes)``: a card file may differ or be added
+    on the share; missing, it is still a problem, and so is any other file."""
+    weights_src = {n: v for n, v in source.items() if n not in CARD_FILES}
+    weights_copy = {n: v for n, v in copy.items() if n not in CARD_FILES}
+    problems = difference(weights_src, weights_copy)
+    problems += ["missing " + n for n in sorted((set(source) - set(copy)) & CARD_FILES)]
+    card = [p for p in difference({n: v for n, v in source.items() if n in CARD_FILES},
+                                  {n: v for n, v in copy.items() if n in CARD_FILES})
+            if not p.startswith("missing ")]
+    return problems, card
+
+
 def _iso(ts: float) -> str:
     import datetime
     return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
@@ -615,8 +636,11 @@ def weights(record_id: str) -> int:
         copy, _ = inventory(share_dir)
         out["share"] = {"path": str(share_dir), "files": len(copy), "bytes": sum(copy.values())}
     if src is not None and copy is not None:
-        problems = difference(src, copy)
+        problems, card = split_card(src, copy)
         out["share"]["difference"] = problems[:50]
+        if card:
+            # Not a difference in the weights: publish_to_hub rewrote the card.
+            out["share"]["card_changes"] = card[:50]
         out["verdict"] = "safe" if not problems and src else "incomplete"
     elif copy is not None:
         out["verdict"] = "share_only" if copy else "missing"
