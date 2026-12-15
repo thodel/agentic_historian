@@ -1622,6 +1622,12 @@ def build_server(provider=None, auth_settings=None):
           were corrected on; a page changed in Transkribus meanwhile is reported,
           never overwritten. Dry run unless ``upload=true``; the run only holds
           the report.
+        * ``reseg-upload`` — new line geometry for pages of ``doc``, text
+          unchanged: ``<run>/<page>/reseg/<model>.json`` from the handoff dataset
+          (line id, its text, new baseline and boundary) replaces Coords and
+          Baseline of those lines in the newest version, posted on top of it with
+          its status (DONE stays DONE). Refused when the page changed since the
+          alignment or a line's text differs. Dry run unless ``upload=true``.
         * ``inventory`` — which page images of Bern_Reformation lie on tei
           (run folders and dataset trees), per document against the page
           count and status the runs recorded. Read-only, asks no Transkribus.
