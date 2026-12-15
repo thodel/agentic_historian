@@ -146,6 +146,43 @@ def test_a_copy_with_a_short_file_is_incomplete_and_names_it(node):
     assert out["share"]["difference"] == ["adapter_model.safetensors: 10 bytes, not 4096"]
 
 
+def test_a_copy_published_from_is_safe_and_says_the_card_changed(node):
+    """15.12.2026: publish_to_hub wrote the model card, a licence and the push
+    into the share copy of ladder-med-qwen35-9b-v2, and it read "incomplete"."""
+    _record(node)
+    _weights(node.runs / "trained" / MODEL, {**FILES, "README.md": 5184})
+    _weights(node.research / "trained-ubelix" / MODEL,
+             {**FILES, "README.md": 23567, "LICENSE": 1102, "metadata.json": 304})
+    out = answer(node("weights " + TRAINER_ID))
+    assert out["verdict"] == "safe" and out["share"]["difference"] == []
+    assert out["share"]["card_changes"] == [
+        "unexpected LICENSE", "README.md: 23567 bytes, not 5184", "metadata.json: 304 bytes, not 120"]
+
+
+def test_a_card_file_cannot_hide_a_short_weight_or_a_missing_card(node):
+    _record(node)
+    _weights(node.runs / "trained" / MODEL, FILES)
+    short = {**FILES, "adapter_model.safetensors": 10, "LICENSE": 1}
+    _weights(node.research / "trained-ubelix" / MODEL, short)
+    out = answer(node("weights " + TRAINER_ID))
+    assert out["verdict"] == "incomplete"
+    assert out["share"]["difference"] == ["adapter_model.safetensors: 10 bytes, not 4096"]
+    (node.research / "trained-ubelix" / MODEL / "adapter_model.safetensors").write_bytes(b"x" * 4096)
+    (node.research / "trained-ubelix" / MODEL / "metadata.json").unlink()
+    out = answer(node("weights " + TRAINER_ID))
+    assert out["verdict"] == "incomplete" and out["share"]["difference"] == ["missing metadata.json"]
+    assert out["share"]["card_changes"] == ["unexpected LICENSE"], "a missing card is no card change"
+
+
+def test_an_extra_file_that_is_not_a_card_is_still_unexpected(node):
+    _record(node)
+    _weights(node.runs / "trained" / MODEL, FILES)
+    _weights(node.research / "trained-ubelix" / MODEL, {**FILES, "optimizer.pt": 5})
+    out = answer(node("weights " + TRAINER_ID))
+    assert out["verdict"] == "incomplete" and out["share"]["difference"] == ["unexpected optimizer.pt"]
+    assert "card_changes" not in out["share"]
+
+
 def test_weights_only_on_scratch_carry_the_purge_date(node):
     _record(node, registration="THE WEIGHTS ARE ON SCRATCH ONLY: no backup root")
     _weights(node.runs / "trained" / MODEL, FILES)

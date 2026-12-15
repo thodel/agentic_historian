@@ -101,8 +101,9 @@ curl -fsSL -o ~/bin/atr-mcp-ro https://raw.githubusercontent.com/thodel/agentic_
 chmod 755 ~/bin/atr-mcp-ro && sha256sum ~/bin/atr-mcp-ro | cut -c1-12
 ```
 
-The version whose `readings` hands out report levels and page-set draws
-prints `9019316439b3`; the one with `heldout` (#940) printed `0990ffb8d8c7`; the one with `slurm`,
+The version whose `weights` lets a published copy differ in its card, licence and
+`metadata.json` (`card_changes`) prints `92a950e28ebb`; the one whose `readings` hands out
+report levels and page-set draws printed `9019316439b3`; the one with `heldout` (#940) printed `0990ffb8d8c7`; the one with `slurm`,
 `weights` and `readings` (#942) printed `f1de2ef90cb8`;
 the one with `purge-candidates` and `plan` (#824) printed `a7e3e48f6af3`.
 Its two verbs also need training-atr-models#387 in `~/training-atr-models`
