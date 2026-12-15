@@ -66,7 +66,8 @@ TRAIN_ACTIONS = ("request", "submit", "status", "list", "log")
 TRAIN_STAGES = ("prepare", "compile", "train", "test", "register")
 PIPELINE_STEPS = ("survey", "plan", "eval", "run", "upload", "external", "handoff",
                   "seg-fetch", "seg-upload", "inventory",
-                  "handoff-pull", "external-offline", "uncertain", "corrections-return")
+                  "handoff-pull", "external-offline", "uncertain", "corrections-return",
+                  "reseg-upload")
 STATUS_RE = re.compile(r"^[A-Z_]{2,16}(,[A-Z_]{2,16}){0,4}$")
 READERS = ("A", "B", "D")
 #: external_atr.REASONING_LEVELS, repeated so building argv imports no API client.
@@ -289,6 +290,11 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
         # Which pages of Bern_Reformation lie on tei (3.12.2026, Transkribus
         # offline). Read-only; the page caches are not walked over MCP.
         return argv
+    if step == "reseg-upload":
+        # New line geometry for corrected pages, text unchanged (Hertwig
+        # 327–370, 15.12.2026); the lines come from the handoff dataset.
+        argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc")]
+        return argv + (["--upload"] if upload else [])
     if step in ("seg-fetch", "seg-upload"):
         # Segmentations made elsewhere (Cyro, 2.12.2026): images out, lines in.
         argv += ["--collection", _id(collection, "collection"), "--doc", _id(doc, "doc")]
@@ -398,7 +404,8 @@ def pipeline_argv(step: str, run: str, *, doc: Optional[str] = None,
 
 def pipeline_job(step: str, run: str, **kw) -> dict:
     argv = pipeline_argv(step, run, **kw)
-    posts = step in ("run", "upload", "external", "seg-upload", "corrections-return") and kw.get("upload")
+    posts = step in ("run", "upload", "external", "seg-upload", "corrections-return",
+                     "reseg-upload") and kw.get("upload")
     return {"ok": True, "step": step, "run_dir": str(Path(config.VLM_TEST_ROOT) / run),
             "posts_to_transkribus": bool(posts),
             **jobs.start_and_peek(f"transkribus-{step}", argv)}
