@@ -257,7 +257,7 @@ def test_every_arm_reads_the_ground_truths_lines(tmp_path):
     assert [c[1] for c in rec] == ["kr", "tr"], "one page call per engine"
     assert all(c[2] == [list(b) for b in BOXES] for c in rec)
     chats = [c for c in gw.calls if c[0] == "chat"]
-    assert len(chats) == 9, "C, D and D2 for each of three lines"
+    assert len(chats) == 12, "C, D1, D and D2 for each of three lines"
     assert {c[1] for c in chats} == {"qline"}
     assert all(c[2] <= tr.PIXELS["line"] and c[3] == "image/png" and c[5] == 512 for c in chats)
     assert not any(c[0] == "segment" for c in gw.calls)
@@ -273,9 +273,10 @@ def test_c_is_the_models_own_prompt_and_d_carries_the_fused_hint(tmp_path):
     prompts = [c[4] for c in gw.calls if c[0] == "chat"]
     assert prompts.count("Read it.") == 3
     hinted = [p for p in prompts if "<reading>" in p]
-    assert len(hinted) == 3 and all(p.startswith("Read it.\n\n") for p in hinted)
+    assert len(hinted) == 6 and all(p.startswith("Read it.\n\n") for p in hinted), "D1 and D"
     fused = tr.fuse_texts({"kraken": REFS[0], "trocr": REFS[0][:-1]})
     assert tr.hint_prompt("Read it.", fused) in hinted
+    assert tr.hint_prompt("Read it.", REFS[2]) in hinted, "D1 carries kraken's reading alone"
     both = [p for p in prompts if '<reading n="1">' in p]
     assert tr.hints_prompt("Read it.", REFS[1], REFS[1][:-1]) in both
 
@@ -323,7 +324,7 @@ def test_a_new_hint_wording_is_read_anew_and_nothing_else(tmp_path, monkeypatch)
     gw = FakeGateway()
     _run(tmp_path, gw, level="line")
     prompts = [c[4] for c in gw.calls if c[0] == "chat"]
-    assert len(prompts) == 6 and "Read it." not in prompts
+    assert len(prompts) == 9 and "Read it." not in prompts, "D1, D and D2, nothing else"
     assert not any(c[0] == "recognize" for c in gw.calls)
 
 
@@ -336,7 +337,7 @@ def test_a_failed_call_is_no_reading_and_is_asked_again(tmp_path):
     assert any("vLLM gone" in m for m in logs)
     gw = FakeGateway()
     rep, _ = _run(tmp_path, gw, level="line")
-    assert len([c for c in gw.calls if c[0] == "chat"]) == 9
+    assert len([c for c in gw.calls if c[0] == "chat"]) == 12
     assert not any(c[0] == "recognize" for c in gw.calls)
     assert _arm(rep, "line", "C")["answered"] == 3
 
@@ -370,7 +371,7 @@ def test_page_level_segments_once_and_a_line_model_reads_those_lines(tmp_path):
     assert [c[0] for c in gw.calls].count("segment") == 1
     rec = [c for c in gw.calls if c[0] == "recognize"]
     assert [c[2] for c in rec] == [[list(b) for b in BOXES]] * 2
-    assert len([c for c in gw.calls if c[0] == "chat"]) == 9
+    assert len([c for c in gw.calls if c[0] == "chat"]) == 12
     assert _arm(rep, "page", "A1")["cer"] == 0.0
     assert _arm(rep, "page", "C")["answered"] == 1
     assert _arm(rep, "page", "D")["cer"] == _arm(rep, "page", "B")["cer"]
@@ -383,11 +384,12 @@ def test_a_page_model_reads_the_whole_page_at_the_page_budget(tmp_path):
     gw = FakeGateway()
     rep, _ = _run(tmp_path, gw, level="page")
     chats = [c for c in gw.calls if c[0] == "chat"]
-    assert len(chats) == 3 and {c[1] for c in chats} == {"qpage"}
+    assert len(chats) == 4 and {c[1] for c in chats} == {"qpage"}, "C, D1, D and D2"
     assert all(c[2] <= tr.PIXELS["page"] and c[3] == "image/jpeg" and c[5] == 4096 for c in chats)
-    d = next(c[4] for c in chats if "<reading>" in c[4])
     hint = "\n".join(tr.fuse_texts({"kraken": r, "trocr": r[:-1]}) for r in REFS)
-    assert d == tr.hint_prompt("Read the page.", hint)
+    sent = [c[4] for c in chats]
+    assert tr.hint_prompt("Read the page.", hint) in sent
+    assert tr.hint_prompt("Read the page.", "\n".join(REFS)) in sent, "D1: kraken's page"
     assert _arm(rep, "page", "D")["answered"] == 1
 
 
@@ -485,7 +487,7 @@ def test_a_segmented_line_with_nothing_to_crop_does_not_hold_the_page(tmp_path):
 
     gw = NoBox()
     rep, _ = _run(tmp_path, gw, level="page")
-    assert len([c for c in gw.calls if c[0] == "chat"]) == 9, "nothing sent for the empty line"
+    assert len([c for c in gw.calls if c[0] == "chat"]) == 12, "nothing sent for the empty line"
     assert _arm(rep, "page", "C")["answered"] == 1
     gw2 = NoBox()
     _run(tmp_path, gw2, level="page")
@@ -588,7 +590,9 @@ def test_the_hint_and_b_follow_the_engines_confidences(tmp_path):
     gw = ConfidentGateway()
     rep, _ = _run(tmp_path, gw, level="line")
     hinted = [c[4] for c in gw.calls if c[0] == "chat" and "<reading>" in c[4]]
-    assert hinted and all("ganz andere Wörter hier" in p for p in hinted)
+    # D's hint is the vote, which took TrOCR's reading; D1's is kraken's.
+    assert len([p for p in hinted if "ganz andere Wörter hier" in p]) == 3
+    assert len(hinted) == 6
     g = rep["groups"][0]
     assert g["fusion"]["B"] == {"no-merge:trocr": 3}
     assert _arm(rep, "line", "B")["cer"] == _arm(rep, "line", "A2")["cer"]
@@ -628,8 +632,8 @@ def test_the_anchoring_table_is_one_table(tmp_path):
     _run(tmp_path, ConfidentGateway(), level="line")
     md = (tmp_path / "run" / "report.md").read_text().splitlines()
     head = next(i for i, ln in enumerate(md) if ln.startswith("| anchoring |"))
-    assert md[head + 1].startswith("|---") and md[head + 2].startswith("| D |")
-    assert md[head + 3].startswith("| D2 |")
+    assert md[head + 1].startswith("|---") and md[head + 2].startswith("| D1 |")
+    assert md[head + 3].startswith("| D |") and md[head + 4].startswith("| D2 |")
     vote = next(i for i, ln in enumerate(md) if ln.startswith("What the vote did"))
     assert vote < head
 
@@ -837,3 +841,83 @@ def test_a_selection_naming_a_page_the_set_lacks_is_refused(tmp_path):
         {"max_pages": 2, "sets": {"med": ["gone.xml"]}}))
     with pytest.raises(tr.PlanError, match="not in the set, e.g. gone.xml"):
         _read(plan, tmp_path / "run", "--report-only")
+
+
+# ── D1: the Qwen with kraken's reading alone; TrOCR optional ─────────────────
+
+def test_d1_is_compared_with_kraken_with_c_and_with_d():
+    assert {("D1", "A1"), ("D1", "C"), ("D", "D1")} <= set(tr.PAIRS)
+    assert "D1" in tr.READ_ARMS and "D1" in tr.HINT_ARMS and "D1" not in tr.TROCR_ARMS
+
+
+def test_d1_copying_krakens_right_reading_keeps_it(tmp_path):
+    _set(tmp_path, docs=("d1", "d2"))
+    _plan(tmp_path)
+    rep, _ = _run(tmp_path, FakeGateway(), level="line")
+    # The fake copies its hint, and kraken reads every line right here.
+    assert _arm(rep, "line", "D1")["cer"] == _arm(rep, "line", "A1")["cer"] == 0.0
+    anc = rep["groups"][0]["anchoring"]["D1"]
+    assert anc["hint_right"] == 6 and anc["kept"] == 6 and anc["hint_wrong"] == 0
+    assert "D1-A1" in rep["groups"][0]["bootstrap"]["diff"]
+
+
+def test_a_set_without_trocr_reads_a1_c_and_d1_only(tmp_path):
+    _set(tmp_path, docs=("d1", "d2"))
+    p = tmp_path / "plan.json"
+    p.write_text(json.dumps({"sets": [{"name": "s", "pages": "pages", "kraken": "kr",
+                                       "qwen": "qline"}]}), encoding="utf-8")
+    gw = FakeGateway()
+    rep, _ = _run(tmp_path, gw, level="line")
+    assert [c[1] for c in gw.calls if c[0] == "recognize"] == ["kr", "kr"], "TrOCR is never called"
+    chats = [c[4] for c in gw.calls if c[0] == "chat"]
+    assert len(chats) == 12 and chats.count("Read it.") == 6, "C and D1 for six lines"
+    assert not any('<reading n="1">' in c for c in chats), "no D2"
+    g = rep["groups"][0]
+    assert [a["arm"] for a in g["arms"]] == ["A1", "C", "D1"]
+    assert set(g["anchoring"]) == {"D1"} and g["fusion"] == {}
+    assert set(g["bootstrap"]["diff"]) == {"C-A1", "D1-A1", "D1-C"}
+    assert rep["meta"]["sets"]["s"]["trocr"] is None
+    md = (tmp_path / "run" / "report.md").read_text()
+    assert "| A2 |" not in md and "| D1 |" in md and "What the vote did" not in md
+
+
+def test_a_set_without_trocr_reads_a_page_with_a_page_model(tmp_path):
+    root = tmp_path / "pages" / "d1"
+    _write_page(root, "p0", list(zip(REFS, BOXES)), size=(3000, 2000))
+    p = tmp_path / "plan.json"
+    p.write_text(json.dumps({"sets": [{"name": "s", "pages": "pages", "kraken": "kr",
+                                       "qwen": "qline", "qwen_page": "qpage"}]}), encoding="utf-8")
+    gw = FakeGateway()
+    rep, _ = _run(tmp_path, gw, level="page")
+    chats = [c for c in gw.calls if c[0] == "chat"]
+    assert len(chats) == 2 and {c[1] for c in chats} == {"qpage"}, "C and D1"
+    assert [a["arm"] for a in rep["groups"][0]["arms"]] == ["A1", "C", "D1"]
+    assert _arm(rep, "page", "D1")["cer"] == 0.0
+
+
+def test_trocr_must_be_a_model_id_if_given(tmp_path):
+    p = tmp_path / "plan.json"
+    p.write_text(json.dumps({"sets": [{"name": "a", "pages": "x", "kraken": "k", "qwen": "q",
+                                       "trocr": 3}]}))
+    with pytest.raises(tr.PlanError, match="trocr must be a model id"):
+        tr.load_plan(p)
+    p.write_text(json.dumps({"sets": [{"name": "a", "pages": "x", "kraken": "k", "qwen": "q"}]}))
+    assert tr.load_plan(p)[0].get("trocr") is None
+
+
+def test_an_old_report_keeps_every_arm():
+    """A meta from before trocr was optional names it in every set."""
+    assert tr.arms_of({"trocr": "tr"}) == tr.ARMS
+    assert tr.arms_of({}) == tr.ARMS
+    assert tr.arms_of({"trocr": None}) == ("A1", "C", "D1")
+
+
+def test_d1s_hint_is_krakens_reading_even_when_the_vote_took_trocrs(tmp_path):
+    """The vote took TrOCR's wrong reading (no-merge:trocr); kraken's was right.
+    D1 copies kraken's, so its hint was right and it kept it."""
+    _set(tmp_path, docs=("d1",))
+    _plan(tmp_path)
+    rep, _ = _run(tmp_path, ConfidentGateway(), level="line")
+    anc = rep["groups"][0]["anchoring"]
+    assert anc["D1"]["hint_right"] == anc["D1"]["kept"] == 3
+    assert anc["D"]["hint_right"] == 0, "D's hint is the vote, and the vote was wrong"

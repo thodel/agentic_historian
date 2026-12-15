@@ -15,8 +15,14 @@ same lines, against ground truth:
     B   fusion of A1 + A2            fusion.fuse, no LLM arbitration
     C   the epoch's Qwen, image only its own prompt
     B3  fusion of A1 + A2 + C        the vote with the Qwen as a third voter
+    D1  Qwen, image + A1 as a hint   HINT_PROMPT, the kraken reading alone
     D   Qwen, image + B as a hint    HINT_PROMPT
     D2  Qwen, image + A1 and A2      HINTS_PROMPT (D' in the issue)
+
+**TrOCR is optional.** A set without ``trocr`` reads A1, C and D1 only: every
+input then comes from models the plan can show to be held out, and the
+slowest engine is not called. A2, B, B3, D and D2 need TrOCR and are left out
+of such a set's report rather than scored as empty.
 
 **Two levels.**
 
@@ -94,14 +100,20 @@ PIXELS = {"line": 256 * 32 * 32, "page": 2048 * 32 * 32}
 #: The gateway's defaults for a model that names no ``max_new_tokens``.
 TOKENS = {"line": 512, "page": 4096}
 LEVELS = ("line", "page")
-ARMS = ("A1", "A2", "B", "C", "B3", "D", "D2")
+ARMS = ("A1", "A2", "B", "C", "B3", "D1", "D", "D2")
 #: The arms that cost a call; B and B3 are computed from them.
-READ_ARMS = ("A1", "A2", "C", "D", "D2")
+READ_ARMS = ("A1", "A2", "C", "D1", "D", "D2")
+#: The arms that need TrOCR; a set without one has none of them.
+TROCR_ARMS = ("A2", "B", "B3", "D", "D2")
+#: The arms whose prompt carries a hint, and so HINT_VERSION.
+HINT_ARMS = ("D1", "D", "D2")
 #: The hint against what it was made of, and every reading against the
 #: classical engine alone: on the Missiven (25.11.2026) kraken alone was the
 #: best reading, and "better than B" said nothing about that.
 PAIRS = (("D", "B"), ("D", "C"), ("D2", "B"), ("D2", "C"), ("B3", "B"), ("C", "B"),
-         ("D2", "A1"), ("D", "A1"), ("C", "A1"), ("B", "A1"), ("B3", "A1"))
+         ("D2", "A1"), ("D", "A1"), ("C", "A1"), ("B", "A1"), ("B3", "A1"),
+         # D1: what the kraken hint alone buys, and what TrOCR adds to it.
+         ("D1", "A1"), ("D1", "C"), ("D", "D1"))
 BOOTSTRAP = 1000
 #: The project's line for a usable reading (26.11.2026): a reading with a CER
 #: above 15 % is useless, whatever it beats. Every arm and every item is held
@@ -345,9 +357,11 @@ def load_plan(path: Path) -> list[dict]:
         raise PlanError(f"{path}: no sets")
     seen = set()
     for s in sets:
-        for k in ("name", "pages", "kraken", "trocr", "qwen"):
+        for k in ("name", "pages", "kraken", "qwen"):
             if not s.get(k):
                 raise PlanError(f"{path}: a set without '{k}': {s}")
+        if "trocr" in s and s["trocr"] is not None and not isinstance(s["trocr"], str):
+            raise PlanError(f"set {s['name']}: trocr must be a model id, or left out")
         if s["name"] in seen:
             raise PlanError(f"{path}: set {s['name']} twice")
         seen.add(s["name"])
@@ -483,7 +497,7 @@ def qwen_settings(arm: str, spec: dict, level: str) -> str:
     budget, its prompt, and for D/D2 the hint wording's version."""
     return settings_of(arm=arm, model=spec["id"], level=level,
                        pixels=spec.get("max_pixels") or PIXELS[level],
-                       hint=HINT_VERSION if arm in ("D", "D2") else None,
+                       hint=HINT_VERSION if arm in HINT_ARMS else None,
                        prompt=spec.get("prompt") or BASE_PROMPT)
 
 
@@ -546,7 +560,7 @@ def hints_prompt(base: str, a: str, b: str) -> str:
 class Arm:
     """What one set reads with, resolved against the gateway's /models."""
     kraken: str
-    trocr: str
+    trocr: Optional[str]          # None: the set reads A1, C and D1 only
     qwen: dict                    # the /models entry
     qwen_page: Optional[dict]
 
@@ -601,29 +615,32 @@ class Reader:
         return spec.get("max_pixels") or PIXELS[level]
 
     def _qwen_lines(self, key_of, spec, img, boxes, r1, r2) -> None:
-        """C, D and D2 for each line box, in parallel; texts by line index."""
+        """C, D1, D and D2 for each line box, in parallel; texts by line index.
+        Without TrOCR (``r2`` None) only C and D1."""
         base = spec.get("prompt") or BASE_PROMPT
         px = self._px(spec, "line")
 
-        a1, a2 = r1["lines"], r2["lines"]
+        a1 = r1["lines"]
+        a2 = r2["lines"] if r2 is not None else None
 
         def one(i):
             piece = crop(img, boxes[i])
             if piece is None:
                 # Nothing to read is an empty reading, recorded, so the page
                 # it belongs to is complete rather than waiting for it forever.
-                for arm in ("C", "D", "D2"):
+                for arm in (("C", "D1", "D", "D2") if a2 is not None else ("C", "D1")):
                     self._call(key_of(i), arm, qwen_settings(arm, spec, "line"),
                                lambda: {"text": "", "note": "nothing to crop"},
                                {"model": spec["id"], "level": "line"})
                 return
             png, mime = encode(fit(piece, px), "line")
-            hint = fuse_texts({"kraken": a1[i], "trocr": a2[i]}, _confs(r1, r2, i))
-            for arm, prompt, extra in (
-                ("C", base, {}),
-                ("D", hint_prompt(base, hint), {"hint": hint}),
-                ("D2", hints_prompt(base, a1[i], a2[i]), {"hints": [a1[i], a2[i]]}),
-            ):
+            calls = [("C", base, {}),
+                     ("D1", hint_prompt(base, a1[i]), {"hint": a1[i]})]
+            if a2 is not None:
+                hint = fuse_texts({"kraken": a1[i], "trocr": a2[i]}, _confs(r1, r2, i))
+                calls += [("D", hint_prompt(base, hint), {"hint": hint}),
+                          ("D2", hints_prompt(base, a1[i], a2[i]), {"hints": [a1[i], a2[i]]})]
+            for arm, prompt, extra in calls:
                 self._qwen(key_of(i), arm, spec, "line", png, mime, prompt, extra)
 
         with ThreadPoolExecutor(self.workers) as pool:
@@ -637,8 +654,9 @@ class Reader:
         lines = [ln.wire(i) for i, ln in enumerate(page.lines)]
         pkey = f"{page.set}/line/{page.key}"
         r1 = self._engine(pkey, "A1", arms.kraken, image, page.image.name, lines, "line")
-        r2 = self._engine(pkey, "A2", arms.trocr, image, page.image.name, lines, "line")
-        if r1 is None or r2 is None:
+        r2 = (self._engine(pkey, "A2", arms.trocr, image, page.image.name, lines, "line")
+              if arms.trocr else None)
+        if r1 is None or (arms.trocr and r2 is None):
             self.log(f"  line {page.key}: an engine failed; the Qwen arms wait for the next run")
             return
         with Image.open(page.image) as im:
@@ -660,8 +678,9 @@ class Reader:
             self.log(f"  page {page.key}: the segmenter found no lines")
             return
         r1 = self._engine(pkey, "A1", arms.kraken, image, page.image.name, lines, "page")
-        r2 = self._engine(pkey, "A2", arms.trocr, image, page.image.name, lines, "page")
-        if r1 is None or r2 is None:
+        r2 = (self._engine(pkey, "A2", arms.trocr, image, page.image.name, lines, "page")
+              if arms.trocr else None)
+        if r1 is None or (arms.trocr and r2 is None):
             self.log(f"  page {page.key}: an engine failed; the Qwen arms wait for the next run")
             return
         with Image.open(page.image) as im:
@@ -670,9 +689,13 @@ class Reader:
                 spec = arms.qwen_page
                 base = spec.get("prompt") or BASE_PROMPT
                 png, mime = encode(fit(img, self._px(spec, "page")), "page")
+                self._qwen(pkey, "C", spec, "page", png, mime, base, {})
+                self._qwen(pkey, "D1", spec, "page", png, mime, hint_prompt(base, r1["text"]),
+                           {"hint": r1["text"]})
+                if r2 is None:
+                    return
                 hint = "\n".join(fuse_texts({"kraken": a, "trocr": b}, _confs(r1, r2, i))
                                  for i, (a, b) in enumerate(zip(r1["lines"], r2["lines"])))
-                self._qwen(pkey, "C", spec, "page", png, mime, base, {})
                 self._qwen(pkey, "D", spec, "page", png, mime, hint_prompt(base, hint), {"hint": hint})
                 self._qwen(pkey, "D2", spec, "page", png, mime,
                            hints_prompt(base, r1["text"], r2["text"]),
@@ -717,16 +740,19 @@ def items_for(page: GtPage, level: str, arms: Arm, store: Store) -> list[Item]:
     out: list[Item] = []
     if level == "line":
         pkey = f"{page.set}/line/{page.key}"
-        r1, r2 = get(pkey, "A1", model=arms.kraken), get(pkey, "A2", model=arms.trocr)
+        r1 = get(pkey, "A1", model=arms.kraken)
+        r2 = get(pkey, "A2", model=arms.trocr) if arms.trocr else None
         for i, ln in enumerate(page.lines):
             key = f"{pkey}#{ln.id}"
             it = Item(page.set, level, key, page.doc, ln.text)
             a1 = r1["lines"][i] if r1 else None
             a2 = r2["lines"][i] if r2 else None
-            c, d, d2 = (get(key, a, arms.qwen) for a in ("C", "D", "D2"))
-            it.texts = {"A1": a1, "A2": a2, "C": _text(c), "D": _text(d), "D2": _text(d2)}
+            c, d1, d, d2 = (get(key, a, arms.qwen) for a in ("C", "D1", "D", "D2"))
+            it.texts = {"A1": a1, "A2": a2, "C": _text(c), "D1": _text(d1), "D": _text(d),
+                        "D2": _text(d2)}
             it.meta = {"A1": [r1] if r1 else [], "A2": [r2] if r2 else [],
-                       "C": [c] if c else [], "D": [d] if d else [], "D2": [d2] if d2 else []}
+                       "C": [c] if c else [], "D1": [d1] if d1 else [],
+                       "D": [d] if d else [], "D2": [d2] if d2 else []}
             it.hint = fuse_texts({"kraken": a1 or "", "trocr": a2 or ""}, _confs(r1, r2, i),
                                  it.modes["B"])
             it.hints = [a1 or "", a2 or ""]
@@ -734,7 +760,8 @@ def items_for(page: GtPage, level: str, arms: Arm, store: Store) -> list[Item]:
             out.append(it)
     else:
         pkey = f"{page.set}/page/{page.key}"
-        r1, r2 = get(pkey, "A1", model=arms.kraken), get(pkey, "A2", model=arms.trocr)
+        r1 = get(pkey, "A1", model=arms.kraken)
+        r2 = get(pkey, "A2", model=arms.trocr) if arms.trocr else None
         it = Item(page.set, level, pkey, page.doc, page.reference)
         it.texts = {"A1": _text(r1), "A2": _text(r2)}
         it.meta = {"A1": [r1] if r1 else [], "A2": [r2] if r2 else []}
@@ -745,12 +772,12 @@ def items_for(page: GtPage, level: str, arms: Arm, store: Store) -> list[Item]:
             it.confs = [_confs(r1, r2, i) for i in range(len(r1["lines"]))]
         it.hints = [it.texts["A1"] or "", it.texts["A2"] or ""]
         if arms.qwen_page is not None:
-            for a in ("C", "D", "D2"):
+            for a in ("C", "D1", "D", "D2"):
                 rec = get(pkey, a, arms.qwen_page)
                 it.texts[a], it.meta[a] = _text(rec), [rec] if rec else []
         else:
             n = len(r1["lines"]) if r1 else 0
-            for a in ("C", "D", "D2"):
+            for a in ("C", "D1", "D", "D2"):
                 recs = [get(f"{pkey}#{i}", a, arms.qwen, lvl="line") for i in range(n)]
                 done = n > 0 and all(r is not None for r in recs)
                 it.texts[a] = "\n".join(_text(r) for r in recs) if done else None
@@ -885,22 +912,25 @@ def _cer(hyp: Optional[str], ref: str) -> float:
     return e / c if c else 0.0
 
 
-def anchoring(items: list[Item]) -> dict:
-    """What D and D2 did with their hints, split by whether the hint was right.
+def anchoring(items: list[Item], arms: Iterable[str] = HINT_ARMS) -> dict:
+    """What D1, D and D2 did with their hints, split by whether the hint was right.
 
-    For D the hint is B. For D2 "right" means either reading was, "copied"
-    that the answer equals one of them, and better/worse is against B.
+    For D1 the hint is A1, and better/worse is against A1. For D the hint is
+    B. For D2 "right" means either reading was, "copied" that the answer
+    equals one of them, and better/worse is against B.
     """
     out = {}
-    for arm in ("D", "D2"):
+    for arm in arms:
         s = {"hint_right": 0, "kept": 0, "broke": 0,
              "hint_wrong": 0, "copied": 0, "fixed": 0, "better": 0, "worse": 0}
         for it in items:
             ans = it.texts.get(arm)
-            if ans is None or it.hint is None:
+            base = it.texts.get("A1") if arm == "D1" else it.hint
+            if ans is None or base is None:
                 continue
             ref = flat(it.ref)
-            hints = [flat(it.hint)] if arm == "D" else [flat(h) for h in (it.hints or [])]
+            hints = ([flat(base)] if arm in ("D", "D1")
+                     else [flat(h) for h in (it.hints or [])])
             if ref in hints:
                 s["hint_right"] += 1
                 s["kept" if flat(ans) == ref else "broke"] += 1
@@ -910,7 +940,7 @@ def anchoring(items: list[Item]) -> dict:
                 s["copied"] += 1
             elif flat(ans) == ref:
                 s["fixed"] += 1
-            a, b = _cer(ans, it.ref), _cer(it.hint, it.ref)
+            a, b = _cer(ans, it.ref), _cer(base, it.ref)
             s["better"] += a < b
             s["worse"] += a > b
         s["copy_rate_when_wrong"] = _rate(s["copied"], s["hint_wrong"])
@@ -938,21 +968,30 @@ def verdict(cer: float | None, ci: list[float] | None) -> str:
     return "usable" if cer <= USABLE_CER else "useless"
 
 
+def arms_of(set_meta: dict) -> tuple[str, ...]:
+    """The arms a set reads: all of them, or without TrOCR none that need it.
+    A report from before ``trocr`` was optional has it in every set."""
+    if "trocr" in set_meta and not set_meta["trocr"]:
+        return tuple(a for a in ARMS if a not in TROCR_ARMS)
+    return ARMS
+
+
 def report(groups: dict[tuple[str, str], list[Item]], meta: dict) -> dict:
     out = {"meta": meta | {"usable_cer": USABLE_CER}, "groups": []}
     for (set_name, level), items in sorted(groups.items()):
         docs = sorted({it.doc for it in items})
-        bs = bootstrap(items, ARMS)
-        arms = [corpus(items, a) for a in ARMS]
+        in_play = arms_of(meta.get("sets", {}).get(set_name, {}))
+        bs = bootstrap(items, in_play)
+        arms = [corpus(items, a) for a in in_play]
         for a in arms:
             a["verdict"] = verdict(a["cer"], (bs.get("cer") or {}).get(a["arm"]))
         out["groups"].append({
             "set": set_name, "level": level, "items": len(items), "documents": len(docs),
             "arms": arms,
             "bootstrap": bs,
-            "anchoring": anchoring(items),
+            "anchoring": anchoring(items, [a for a in HINT_ARMS if a in in_play]),
             "fusion": {arm: dict(sum((it.modes[arm] for it in items), Counter()).most_common())
-                       for arm in ("B", "B3")},
+                       for arm in ("B", "B3") if arm in in_play},
         })
     return out
 
@@ -1134,7 +1173,7 @@ def resolve(spec: dict, models: dict[str, dict], levels: Iterable[str]) -> Arm:
     page = models.get(spec.get("qwen_page") or "")
     if page is not None and page.get("level") != "page":
         raise PlanError(f"set {spec['name']}: qwen_page '{spec['qwen_page']}' is not a page model")
-    return Arm(spec["kraken"], spec["trocr"], models[spec["qwen"]], page)
+    return Arm(spec["kraken"], spec.get("trocr") or None, models[spec["qwen"]], page)
 
 
 def run(args, gateway_factory=None, log=print) -> int:
