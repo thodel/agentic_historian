@@ -1086,6 +1086,18 @@ async def votes_stats_cmd(
         "routing": routing_report.format_routing_stats,
     }
     chosen = list(reports) if want == "alles" else [want]
+    # #952: the strength report resolves every model form to its canonical
+    # local id. The live overlay reads the gateway's current /models, so a
+    # model the gateway renamed after its Zenodo record stops fragmenting its
+    # strength; a gateway that cannot be asked falls back to the static
+    # registry, which is exactly what the selection path always used.
+    strength_identities = None
+    if "stärke" in chosen:
+        from agent_a.preference_identity import live_table
+        try:
+            strength_identities = live_table()
+        except Exception:  # noqa: BLE001 — the static registry is the fallback
+            strength_identities = None
     for name in chosen:
         render = reports.get(name)
         if render is None:
@@ -1093,7 +1105,8 @@ async def votes_stats_cmd(
                                     ephemeral=True)
             continue
         try:
-            text = render()
+            text = (render(identities=strength_identities)
+                    if name == "stärke" else render())
         except Exception as e:                      # noqa: BLE001
             text = f"❌ `{name}` nicht verfügbar: {e}"
         # Discord caps a message at 2000 chars and these reports grow with the
