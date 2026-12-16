@@ -312,7 +312,11 @@ def no_reading(result) -> Optional[str]:
     """
     if not isinstance(result, dict):
         return None
-    if (result.get("transcription") or "").strip():
+    import ensemble_coverage
+    # Not `.strip()`: the order pipeline frames every page with `--- <image> ---`,
+    # and a transcription of headers alone passed as text — twice, against a
+    # dead mount, with five empty letters published each time (#957).
+    if ensemble_coverage.has_text(result.get("transcription")):
         return None
     recs = result.get("recognitions") or []
     if any((r.get("text") if isinstance(r, dict) else getattr(r, "text", "")) or ""
