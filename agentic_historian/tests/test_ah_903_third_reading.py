@@ -921,3 +921,44 @@ def test_d1s_hint_is_krakens_reading_even_when_the_vote_took_trocrs(tmp_path):
     anc = rep["groups"][0]["anchoring"]
     assert anc["D1"]["hint_right"] == anc["D1"]["kept"] == 3
     assert anc["D"]["hint_right"] == 0, "D's hint is the vote, and the vote was wrong"
+
+
+# ── spread: a small sample stands for the set (16.12.2026) ───────────────────
+
+def _pages(docs=10, per=3):
+    return [tr.GtPage(set="s", key=f"{d:03d}_{i}.xml", doc=f"d{d:03d}", year=None,
+                      xml=Path("x.xml"), image=Path("x.jpg"), lines=[])
+            for d in range(docs) for i in range(per)]
+
+
+def test_a_small_sample_draws_every_document_and_every_page_alike():
+    """It used to take the first page of the first documents in sorted order:
+    100 of 200 documents, first pages only, and D1 read 0.132 there against
+    0.191 on the whole draw (#903)."""
+    from collections import Counter
+    pages = _pages()
+    docs, pos = Counter(), Counter()
+    runs = 400
+    for seed in range(runs):
+        for p in tr.spread(pages, 5, seed=seed):
+            docs[p.doc] += 1
+            pos[p.key.split("_")[1]] += 1
+    assert set(docs) == {f"d{d:03d}" for d in range(10)}
+    assert all(0.4 < c / runs < 0.6 for c in docs.values()), docs      # 5 of 10: 0.5 each
+    assert all(0.28 < c / (5 * runs) < 0.39 for c in pos.values()), pos  # 1 of 3 positions
+
+
+def test_a_sample_is_one_page_per_document_before_a_second():
+    got = tr.spread(_pages(), 15, seed=1)
+    per = [sum(p.doc == f"d{d:03d}" for p in got) for d in range(10)]
+    assert sorted(per) == [1] * 5 + [2] * 5
+    assert len({p.key for p in got}) == 15
+
+
+def test_the_sample_is_seeded_and_sorted():
+    pages = _pages()
+    a = tr.spread(pages, 5)
+    assert a == tr.spread(list(reversed(pages)), 5), "the input order does not matter"
+    assert [p.key for p in a] == sorted(p.key for p in a)
+    assert any(tr.spread(pages, 5, seed=s) != a for s in range(1, 5))
+    assert tr.spread(pages, None) == pages and tr.spread(pages, 99) == pages

@@ -332,16 +332,33 @@ def load_set(spec: dict, base: Path) -> list[GtPage]:
     return pages
 
 
-def spread(pages: list[GtPage], n: Optional[int]) -> list[GtPage]:
-    """Up to ``n`` pages, taken a document at a time in turn — so a small sample
-    has as many documents as it can, and the bootstrap over documents has
-    something to resample."""
+def spread(pages: list[GtPage], n: Optional[int], seed: int = SEED) -> list[GtPage]:
+    """Up to ``n`` pages that stand for the set: documents in a seeded random
+    order and a seeded random page of each, then a second page per document in
+    the same order, and so on — so a small sample has as many documents as it
+    can (the bootstrap resamples documents), and every document and every page
+    of one has the same chance to be in it.
+
+    It used to take documents in sorted order and the *first* page of each.
+    With fewer pages than documents that was the first page of the first
+    documents only: on german-medieval-v1/test, 100 pages from 100 of 200
+    documents, all first pages, at a CER of 0.132 for D1 where the whole draw
+    gave 0.191 (#903, 16.12.2026). The bootstrap interval says how much the
+    documents in a sample vary, never how the sample was drawn.
+    """
     if not n or n >= len(pages):
         return list(pages)
+    rng = random.Random(seed)
     by_doc: dict[str, list[GtPage]] = {}
-    for p in pages:
+    for p in sorted(pages, key=lambda p: p.key):
         by_doc.setdefault(p.doc, []).append(p)
-    queues = [by_doc[d] for d in sorted(by_doc)]
+    docs = sorted(by_doc)
+    rng.shuffle(docs)
+    queues = []
+    for d in docs:
+        q = list(by_doc[d])
+        rng.shuffle(q)
+        queues.append(q)
     out: list[GtPage] = []
     while len(out) < n:
         for q in queues:

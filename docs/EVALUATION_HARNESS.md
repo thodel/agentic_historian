@@ -718,6 +718,17 @@ which items have no reading in any arm says how many: they count as empty.
 On 14.12.2026 a report-only call without `--max-pages 100` scored a 100-page
 run against all 695 pages of its set, at a CER of 0.75 instead of 0.17.
 
+**`--max-pages` draws a sample that stands for the set.** The documents come
+in a seeded random order, with a seeded random page of each. Every document
+gets one page before any gets a second, so a small sample covers as many
+documents as it can, and every document and every page has the same chance to
+be in it. It used to take documents in sorted order and the first page of
+each. On `german-medieval-v1/test`, `--max-pages 100` was then the first page of
+the first 100 of 200 documents, and D1 read 0.132 there against 0.191 on the
+whole draw (16.12.2026). The bootstrap interval says how much the documents in
+a sample vary, never how the sample was drawn: a number on a sample is a
+number on that sample until the whole set is read.
+
 With `--not-held-out`, the report names an overlapping model `not held out
 (--not-held-out)`. A model let through by `allow_trained_on` reads `allowed
 (allow_trained_on)`.
