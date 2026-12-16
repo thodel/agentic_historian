@@ -49,11 +49,36 @@ there is no product there to mark.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 __all__ = ["Coverage", "measure", "failures", "annotate", "notice",
-           "may_publish", "from_meta", "META_KEYS"]
+           "may_publish", "from_meta", "META_KEYS", "page_text", "has_text"]
+
+#: A page header the order pipeline writes between pages: ``--- <image> ---``.
+#: It is scaffolding, not reading. A transcription made of headers alone passed
+#: ``.strip()`` in two places (this module's ``may_publish`` and the batch
+#: runner's ``no_reading``), and twice a run against a dead mount published
+#: five letters that contained nothing but these lines (#957).
+_PAGE_HEADER = re.compile(r"^\s*--- .+ ---\s*$")
+
+
+def page_text(transcription: Any) -> str:
+    """The transcription without its page headers, stripped.
+
+    What is left is what a reader would get: the text of the pages. Empty when
+    every page came back empty, however many headers frame the emptiness.
+    """
+    if not isinstance(transcription, str):
+        return ""
+    lines = [ln for ln in transcription.splitlines() if not _PAGE_HEADER.match(ln)]
+    return "\n".join(lines).strip()
+
+
+def has_text(transcription: Any) -> bool:
+    """Whether a transcription holds any reading at all (#957)."""
+    return bool(page_text(transcription))
 
 #: The keys :func:`annotate` writes into ``a_meta``. Named so a reader of
 #: ``pipeline.json`` can tell this module's fields from the ones that were there
@@ -303,9 +328,10 @@ def may_publish(pipeline: dict) -> tuple[bool, str]:
     cov = measure(pipeline.get("recognitions") or [])
     if not cov.measured or cov.usable:
         return True, ""
-    if (pipeline.get("transcription") or "").strip():
+    if has_text(pipeline.get("transcription")):
         # Something readable exists from another source or an earlier run.
-        # Refusing here would throw away work to make a point.
+        # Refusing here would throw away work to make a point. Page headers
+        # alone are not that something (#957).
         return True, ""
     return False, (
         f"keine der {cov.planned} geplanten Lesungen hat etwas ergeben "
