@@ -581,7 +581,8 @@ while the run is still going:
   seconds, and an engine that is down because of one says `state: geliehen`
   with the lease under `lent` — where `/health` alone says `reachable: false`,
   exactly as for a crash. `unerreichbar` is an engine down with no lease to
-  explain it.
+  explain it. A lazy engine (`lazy: true`, party) down with no lease says
+  `ruht`: it is stopped when idle and woken by the next call that needs it.
 
 **The outcome in the report**, and what each wants:
 
