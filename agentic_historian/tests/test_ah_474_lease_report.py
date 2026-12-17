@@ -281,3 +281,29 @@ def test_a_lease_lost_mid_run_is_on_disk_before_the_model_ends(tmp_path, monkeyp
     batch.run_batch(_pages(tmp_path), [XIX], "r1", tmp_path / "out", lambda *a: None,
                     headroom=_client(Gateway(gone=True)), needs_headroom=[XIX])
     assert seen[0]["outcome"] == "expired" and "expired" in seen[0]["lost"]
+
+
+def test_a_lazy_engine_at_rest_rests_and_is_not_unreachable():
+    """party is lazy (serving-atr-inference#298): stopped when idle, woken on
+    the next call. Down with no lease it rests; the MCP said unerreichbar."""
+    probe = _probe()
+    probe["leases"] = {"leases": []}
+    party = probe["health"]["engines"][0]
+    party["lazy"] = True
+    mcp_server.lent_engines(probe, now=1_000_000.0)
+    assert party["state"] == "ruht" and "lent" not in party
+    assert probe["health"]["engines"][1]["state"] == "unerreichbar", "not lazy: still a defect"
+
+
+def test_a_lazy_engine_on_loan_is_still_lent():
+    probe = _probe()
+    probe["health"]["engines"][0]["lazy"] = True
+    mcp_server.lent_engines(probe, now=1_000_000.0)
+    assert probe["health"]["engines"][0]["state"] == "geliehen"
+
+
+def test_a_lazy_engine_whose_restore_failed_is_unreachable():
+    probe = _probe(state="restoring")
+    probe["health"]["engines"][0]["lazy"] = True
+    mcp_server.lent_engines(probe, now=1_000_000.0)
+    assert probe["health"]["engines"][0]["state"] == "unerreichbar"

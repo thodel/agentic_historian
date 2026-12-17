@@ -189,6 +189,11 @@ def lent_engines(probe: dict, now: Optional[float] = None) -> dict:
     ``unerreichbar``, with the lease's ``last_error`` beside it, because that is
     a defect the gateway is retrying, not a loan. Returns the lease summary, or
     ``{}`` when the gateway has no ``/headroom`` to ask.
+
+    A *lazy* engine (``lazy: true`` in ``/health``, party since
+    serving-atr-inference#298) is stopped on purpose when idle and woken by
+    the next call that needs it. Down with no lease, it ``ruht`` — nothing to
+    look into — where it used to read ``unerreichbar`` like a crash.
     """
     import time as _time
 
@@ -219,7 +224,7 @@ def lent_engines(probe: dict, now: Optional[float] = None) -> dict:
         if engine.get("reachable") is not False:
             continue
         if row is None:
-            engine["state"] = "unerreichbar"
+            engine["state"] = "ruht" if engine.get("lazy") is True else "unerreichbar"
         elif row["state"] == "restoring":
             engine["state"] = "unerreichbar"
             engine["lent"] = row
@@ -401,7 +406,9 @@ def build_server(provider=None, auth_settings=None):
         lease under ``lent``, where ``/health`` alone says ``reachable: false``
         as for a crash. ``unerreichbar`` is an engine down with no lease to
         explain it, or one whose lease is ``restoring`` because it did not come
-        back: that one is a defect, not a loan (#474).
+        back: that one is a defect, not a loan (#474). A lazy engine
+        (``lazy: true``, party) that is down with no lease ``ruht``: it is
+        stopped when idle and woken by the next call that needs it.
         """
         return gateway_report()
 
