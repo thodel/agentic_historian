@@ -1,0 +1,21 @@
+# Korrekturversuch #964 M2 — https://tei.dh.unibe.ch/korrektur-m2/
+# dh user unit on tei (Linger=yes), loopback only; nginx proxies /korrektur-m2/.
+#     cp deploy/korrektur-m2/korrektur-m2.service ~/.config/systemd/user/
+#     systemctl --user daemon-reload && systemctl --user enable --now korrektur-m2
+[Unit]
+Description=Korrekturversuch #964 M2 (agentic_historian correction_web.study, loopback :8321)
+
+[Service]
+WorkingDirectory=%h/agentic_historian/agentic_historian
+# Letters, line images, reading K and the marks; no edition text.
+Environment=M2_DATA=%h/korrektur-m2/data
+# Append-only log of every save, focus and blur; users.json beside it.
+Environment=M2_DB=%h/korrektur-m2/m2.sqlite
+Environment=AH_ENV_FILE=/dev/null
+ExecStart=%h/agentic_historian/.venv/bin/uvicorn correction_web.study:app --host 127.0.0.1 --port 8321 --log-level info
+Restart=on-failure
+RestartSec=5s
+MemoryMax=200M
+
+[Install]
+WantedBy=default.target
