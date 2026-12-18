@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Korrekturversuch</title>
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1b18; --muted:#6b665d; --line:#e3ded4; --accent:#7a3b12;
+          --ok:#2f6b3a; --warn:#a4470b; --field:#fff; --mark:#ffe58a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1a1916; --fg:#ece8df; --muted:#a39d91; --line:#3a372f; --accent:#e0a271;
+            --ok:#86c48f; --warn:#f0a36b; --field:#23211d; --mark:#6b5410; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line);
+           padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  #cond { font-size:13px; padding:2px 8px; border-radius:10px; border:1px solid var(--line); }
+  #cond.mit { background:var(--mark); }
+  #info { font-size:13px; color:var(--muted); padding:8px 16px; }
+  #info.warn { color:var(--warn); }
+  main { padding:0 16px 120px; max-width:1100px; }
+  button, input { font:inherit; color:var(--fg); background:var(--field);
+         border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+  button { cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; }
+  .line { border-bottom:1px solid var(--line); padding:10px 0; }
+  .line.active { background:color-mix(in srgb, var(--accent) 7%, transparent); }
+  .line img { display:block; max-width:100%; max-height:130px; margin-bottom:6px; }
+  .show { margin:0 0 4px 3.1em; font-family: "Junicode", Georgia, serif; font-size:17px; }
+  .show .m { background:var(--mark); border-radius:3px; padding:0 2px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row .nr { color:var(--muted); font-size:12px; width:2.5em; text-align:right; flex:none; }
+  .row input { flex:1; min-width:0; font-family: "Junicode", Georgia, serif; font-size:17px; }
+  .row .st { width:1.4em; flex:none; text-align:center; color:var(--ok); }
+  .line.saved input { border-color:var(--ok); }
+  .help { font-size:12px; color:var(--muted); padding:0 16px; }
+  #done { margin:18px 0; }
+  .legend .m { background:var(--mark); border-radius:3px; padding:0 3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Korrekturversuch</h1>
+  <span id="where"></span>
+  <span id="cond"></span>
+  <span class="help" id="who"></span>
+</header>
+<div id="info">Lade …</div>
+<p class="help legend" id="legend"></p>
+<main id="lines"></main>
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const t0 = performance.now();
+const now = () => Math.round(performance.now() - t0);
+const BASE = location.origin + location.pathname.replace(/[^/]*$/, "");   // without user:password@ in the address
+let L = null;                       // the letter on screen
+const active = {};                  // line id -> ms the field was focused since the last save
+let focused = null, since = null;
+
+async function api(path, body) {
+  const r = await fetch(BASE + "api/" + path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { data: j });
+  return j;
+}
+function info(text, warn) { const i = $("#info"); i.textContent = text; i.className = warn ? "warn" : ""; }
+function tick() { if (focused && since !== null) { active[focused] = (active[focused] || 0) + now() - since; since = now(); } }
+function event(kind, line) { api("event", { letter: L.id, line, kind, client_ms: now() }).catch(() => {}); }
+
+document.addEventListener("visibilitychange", () => {
+  if (!focused) return;
+  if (document.hidden) { tick(); since = null; event("blur", focused); }
+  else { since = now(); event("focus", focused); }
+});
+
+function shown(text, marks) {
+  const d = document.createElement("div"); d.className = "show";
+  const set = new Set(marks);
+  text.split(" ").filter((w) => w !== "").forEach((w, i) => {
+    if (i) d.append(" ");
+    const s = document.createElement("span"); s.textContent = w;
+    if (set.has(i)) { s.className = "m"; s.title = "prüfen"; }
+    d.append(s);
+  });
+  return d;
+}
+
+async function save(ln, input, box) {
+  tick();
+  try {
+    await api("line", { letter: L.id, line: ln.id, text: input.value, active_ms: active[ln.id] || 0, client_ms: now() });
+    active[ln.id] = 0; since = focused === ln.id ? now() : null;
+    ln.saved = true; box.classList.add("saved"); box.querySelector(".st").textContent = "✓";
+    const n = L.lines.filter((x) => x.saved).length;
+    info(`${n} von ${L.lines.length} Zeilen bestätigt.`);
+    $("#finish").disabled = n < L.lines.length;
+    return true;
+  } catch (e) { info("Nicht gespeichert: " + e.message, true); return false; }
+}
+
+function render() {
+  const main = $("#lines"); main.innerHTML = "";
+  $("#where").textContent = `Brief ${L.order} von ${L.of}`;
+  const c = $("#cond"); c.textContent = L.condition === "mit" ? "mit Markierung" : "ohne Markierung"; c.className = L.condition;
+  $("#legend").innerHTML = L.condition === "mit"
+    ? 'Markierte Wörter (<span class="m">so</span>) sind zu <b>prüfen</b>. Unmarkiert heisst nicht richtig: Lies jede Zeile ganz am Bild.'
+    : "In diesem Brief gibt es keine Markierungen. Lies jede Zeile ganz am Bild.";
+  L.lines.forEach((ln, k) => {
+    const box = document.createElement("div"); box.className = "line" + (ln.saved ? " saved" : "");
+    const img = document.createElement("img"); img.alt = ""; img.loading = "lazy";
+    img.src = BASE + `api/line-image?letter=${encodeURIComponent(L.id)}&line=${encodeURIComponent(ln.id)}`;
+    const row = document.createElement("div"); row.className = "row";
+    const nr = document.createElement("span"); nr.className = "nr"; nr.textContent = k + 1;
+    const input = document.createElement("input"); input.value = ln.text; input.spellcheck = false; input.dataset.line = ln.id;
+    const st = document.createElement("span"); st.className = "st"; st.textContent = ln.saved ? "✓" : "";
+    row.append(nr, input, st);
+    box.append(img, shown(ln.source, ln.marks), row);
+    input.addEventListener("focus", () => { tick(); focused = ln.id; since = now(); box.classList.add("active"); event("focus", ln.id); });
+    input.addEventListener("blur", () => { tick(); event("blur", ln.id); focused = null; since = null; box.classList.remove("active"); });
+    input.addEventListener("input", () => { box.classList.remove("saved"); st.textContent = ""; });
+    input.addEventListener("keydown", async (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (await save(ln, input, box)) {
+        const next = main.querySelectorAll(".row input")[k + 1];
+        if (next) { next.closest(".line").scrollIntoView({ block: "center" }); next.focus({ preventScroll: true }); }
+        else $("#finish").focus();
+      }
+    });
+    main.append(box);
+  });
+  const end = document.createElement("div"); end.id = "done";
+  const b = document.createElement("button"); b.id = "finish"; b.textContent = "Brief abschliessen";
+  b.disabled = L.lines.some((x) => !x.saved);
+  b.addEventListener("click", async () => {
+    if (!confirm("Brief abschliessen? Er lässt sich danach nicht mehr öffnen.")) return;
+    try { await api("finish", { letter: L.id, client_ms: now() }); load(); }
+    catch (e) { info(e.message, true); }
+  });
+  const h = document.createElement("p"); h.className = "help";
+  h.textContent = "Enter speichert die Zeile und geht zur nächsten. Auch eine unveränderte Zeile mit Enter bestätigen.";
+  end.append(b, h); main.append(end);
+  info(`${L.lines.filter((x) => x.saved).length} von ${L.lines.length} Zeilen bestätigt.`);
+}
+
+async function load() {
+  const s = await api("state");
+  $("#who").textContent = "angemeldet: " + s.editor;
+  if (!s.current) { $("#lines").innerHTML = ""; $("#where").textContent = ""; $("#cond").textContent = ""; $("#legend").textContent = "";
+    info("Alle Briefe sind abgeschlossen. Danke!"); return; }
+  L = await api("letter?id=" + encodeURIComponent(s.current));
+  render(); event("start", null);
+  const first = [...document.querySelectorAll(".row input")].find((i) => !L.lines.find((x) => x.id === i.dataset.line).saved);
+  if (first) { first.closest(".line").scrollIntoView({ block: "center" }); first.focus({ preventScroll: true }); }
+}
+load().catch((e) => info("Fehler: " + e.message, true));
+</script>
+</body>
+</html>
