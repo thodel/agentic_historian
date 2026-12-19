@@ -173,7 +173,8 @@ def kraken_train_argv(action: str, *, model_id: Optional[str] = None,
                       base_model: Optional[str] = None, lrate: Optional[float] = None,
                       epochs: Optional[int] = None, batch_size: Optional[int] = None,
                       job_id: Optional[str] = None, stage: Optional[str] = None,
-                      lines: Optional[int] = None) -> list[str]:
+                      lines: Optional[int] = None,
+                      revision: Optional[str] = None) -> list[str]:
     if action not in TRAIN_ACTIONS:
         raise JobError(f"action must be one of {', '.join(TRAIN_ACTIONS)}, got {action!r}")
     argv = [_py(), str(TRAIN_KRAKEN), action]
@@ -203,6 +204,10 @@ def kraken_train_argv(action: str, *, model_id: Optional[str] = None,
             argv += ["--epochs", str(_number(epochs, 1, 500, "epochs", int))]
         if batch_size is not None:
             argv += ["--batch-size", str(_number(batch_size, 1, 256, "batch_size", int))]
+        if revision:
+            if not (revision == "latest" or re.match(r"^[0-9a-f]{40}$", revision)):
+                raise JobError(f"revision must be 'latest' or a 40-character commit id, got {revision!r}")
+            argv += ["--revision", revision]
         return argv
     if action == "list":
         return argv + ["--model-id", mid or "all"]

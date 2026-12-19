@@ -69,17 +69,47 @@ def projects(value) -> list[str]:
     return [p.strip() for v in values for p in str(v).split(",") if p.strip()]
 
 
+_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def resolve_revision(repo: str, revision) -> "str | None":
+    """The dataset commit to pin, or None for an unpinned spec.
+
+    Why pin at all: the trainer keys its compiled corpus on the spec, and an
+    unpinned spec (``revision: null``) is reused for seven days. On 19.12. v3c
+    was submitted an hour after a corrected upload and got v3b's corpus from the
+    day before — the one with Schlussredaktion images under Hertwig text — with
+    no prepare stage and the same 2668 lines. A pinned revision is a different
+    key, and it says which upload a model was trained on.
+
+    ``latest`` is the hub's current commit of ``repo``; anything else must be a
+    full 40-character commit id.
+    """
+    if not revision:
+        return None
+    if revision == "latest":
+        from huggingface_hub import HfApi
+        return HfApi().dataset_info(repo).sha
+    if not _SHA.match(revision):
+        raise SystemExit(f"--revision must be 'latest' or a 40-character commit id, got {revision!r}")
+    return revision
+
+
 def request_body(args) -> dict:
     train = projects(args.train_project)
+    dataset = {
+        "hf_repo": args.hf_repo,
+        "train_projects": train,
+        "partition": 0.9,
+        "granularity": "page",
+    }
+    revision = resolve_revision(args.hf_repo, getattr(args, "revision", None))
+    if revision:
+        dataset["revision"] = revision
     return {
         "engine": "kraken",
         "model_id": args.model_id,
-        "datasets": [{
-            "hf_repo": args.hf_repo,
-            "train_projects": train,
-            "partition": 0.9,
-            "granularity": "page",
-        }],
+        "datasets": [dataset],
         "base_model": resolve_base(args.base_model),
         "params": {
             "resize": "union",
@@ -112,6 +142,9 @@ def main(argv=None) -> int:
         p.add_argument("--epochs", type=int, default=60)
         p.add_argument("--lrate", type=float, default=1e-4)
         p.add_argument("--notes", default=None, help="free text on the job record")
+        p.add_argument("--revision", default=None,
+                       help="dataset commit to pin, or 'latest' for the hub's current one "
+                            "(an unpinned spec may reuse a corpus compiled up to 7 days ago)")
     p = sub.add_parser("list", help="recent jobs, newest first, with their ids")
     p.add_argument("--model-id", default=DEFAULTS["model_id"])
     p = sub.add_parser("status"); p.add_argument("job_id", nargs="?", default=None,
