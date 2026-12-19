@@ -58,14 +58,30 @@ def _version(con: sqlite3.Connection, db: Path) -> str:
     return f"escher.db, Ingest {row[1]} aus stazh/briefedition-escher@{(row[0] or '')[:12]} (CC BY-SA 4.0)"
 
 
+#: Die Edition schreibt für «Tag und Monat bekannt, Jahr nicht» das Jahr 1000 («1000-08-19»,
+#: K_5513 «19. August»). Das ist kein Datum: es wird keine Grenze, Tag und Monat bleiben Notiz.
+UNKNOWN_YEAR = "1000"
+
+
+def year_unknown(raw: Optional[str]) -> bool:
+    return (raw or "").strip().startswith(UNKNOWN_YEAR + "-")
+
+
 def letter_dates(row) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """(Anfang, Ende, Notiz): ein Tag, mit zweitem Datum eine Spanne; die Schreibweise der
-    Edition als Notiz, wo sie eine Unsicherheit trägt («[1878?]», «ca.»)."""
-    begin = L.bound(row["date_when"], "start")
-    end = L.bound(row["date_when2"] or row["date_when"], "end")
+    Edition als Notiz, wo sie eine Unsicherheit trägt («[1878?]», «ca.») oder das Jahr fehlt
+    (``UNKNOWN_YEAR``: dann keine Grenze, nur die Notiz)."""
+    when, when2 = row["date_when"], row["date_when2"]
+    no_year = year_unknown(when) or year_unknown(when2)
+    when = None if year_unknown(when) else when
+    when2 = None if year_unknown(when2) else when2
+    begin = L.bound(when, "start")
+    end = L.bound(when2 or when, "end")
     text = (row["date_text"] or "").strip()
     uncertain = any(c in text for c in "[?") or "ca." in text
     note = f"Datierung der Edition: {text}" if text and uncertain else None
+    if no_year:
+        note = f"Datierung der Edition: {text}, ohne Jahr" if text else "Datierung der Edition ohne Jahr"
     if begin is None and end is None and row["year"]:
         begin, end = f"{int(row['year']):04d}-01-01", f"{int(row['year_end'] or row['year']):04d}-12-31"
         note = "; ".join(x for x in (note, "nur das Jahr") if x)
@@ -86,7 +102,7 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool =
               "letter_to_letter": 0, "same_as": 0, "same_as_hls": 0, "same_as_place_hls": 0,
               "assertions": {}, "conflict_edges": 0, "role_conflicts_noted": 0}
     held = {"unregistered_correspondents": 0, "place_of_writing_unmatched": 0,
-            "place_of_writing_ambiguous": 0, "dangling_mentions": 0, "undated_documents": 0,
+            "place_of_writing_ambiguous": 0, "dangling_mentions": 0, "undated_documents": 0, "year_unknown": 0,
             "links_table": "gelesen" if L.has_table(con, "person_links") else "fehlt"}
     text_ds = b.sub_dataset("lesefassung", f"{LABEL} — Lesefassung der Briefe")
     link_ds: dict = {}
@@ -155,6 +171,7 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool =
         L.span(b, creation, begin, end, note)
         counts["dated"] += bool(begin or end)
         held["undated_documents"] += not (begin or end)
+        held["year_unknown"] += year_unknown(r["date_when"]) or year_unknown(r["date_when2"])
         if r["role_conflict"]:
             b.note(d, "Absender und Empfänger nach dem Titel der Edition; das TEI nennt sie vertauscht (E-1)")
             counts["role_conflicts_noted"] += 1
