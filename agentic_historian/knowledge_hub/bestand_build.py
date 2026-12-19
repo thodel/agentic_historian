@@ -104,6 +104,9 @@ SOURCES: tuple[Source, ...] = (
     _db("sikart", "KG-14", "KG_SIKART_DB"),
     _db("bullinger", "KG-15", "KG_BULLINGER_DB"),
     _db("escher", "KG-16", "KG_ESCHER_DB"),
+    # Der erste neue Bestand nach den Anforderungen an den Wissensgraphen
+    # (18.12.2026, D-3); Abbildung in sources/hls.md (D-1).
+    _db("hls", "D-3", "KG_HLS_DB"),
 )
 
 @dataclass(frozen=True)
