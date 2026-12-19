@@ -22,6 +22,7 @@ holdings' databases lie there (`docs/KG_BESTANDSGRAPH_PLAN.md`, decision 1).
 | `systemd/qlever-bestand.service` | idhefix, user `tobias` | QLever under rootless Podman, `127.0.0.1:7019` only |
 | `systemd/qlever-refresh.{service,timer}` | idhefix, user `tobias` | nightly 03:17 |
 | `systemd/sparql-tunnel.service` | tei, user `dh` | `127.0.0.1:7019` on tei → idhefix |
+| `systemd/sparql-docker-tunnel.service` | tei, user `dh` | `172.17.0.1:7019` on tei → idhefix, so the bot's containers reach the Bestandsgraph as `http://host.docker.internal:7019/` (ch-h-bot PR 700); no nginx route |
 | `nginx-qlever.conf` | tei | `/sparql/` → the tunnel; refuses `access-token`/`cmd` parameters, strips `Authorization` |
 | `systemd/qlever-faktoid.service` | idhefix, user `tobias` | **provisional** (PR 969): a second QLever with the factoid layer, `127.0.0.1:7020`, index in `~/kg-faktoid/kg`, built once by hand with `KG_FACTOIDS=1`, no nightly refresh |
 | `systemd/sparql-faktoid-tunnel.service` | tei, user `dh` | **provisional**: `172.17.0.1:7020` on tei → idhefix, so the bot's containers reach it as `http://host.docker.internal:7020/`; no nginx route |
