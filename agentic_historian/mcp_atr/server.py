@@ -1524,7 +1524,7 @@ def build_server(provider=None, auth_settings=None):
                      base_model: Optional[str] = None, lrate: Optional[float] = None,
                      epochs: Optional[int] = None, batch_size: Optional[int] = None,
                      job_id: Optional[str] = None, stage: Optional[str] = None,
-                     lines: Optional[int] = None) -> dict:
+                     lines: Optional[int] = None, revision: Optional[str] = None) -> dict:
         """Fine-tune a kraken model on a volume's ground truth through the
         gateway's trainer (``/train/jobs``, asteraix), and follow it.
 
@@ -1550,12 +1550,19 @@ def build_server(provider=None, auth_settings=None):
         If the reason is "no held-out page" (a rerun on the same data reuses
         the compiled corpus), the gate has to be run on the trainer by hand —
         docs/TRANSKRIBUS_PIPELINE_MCP.md says how; this tool cannot.
+
+        ``revision`` pins the dataset: ``latest`` (the hub's current commit) or
+        a 40-character commit id. **Pass ``latest`` after a new upload.** An
+        unpinned spec lets the trainer reuse a corpus compiled from the same
+        repo and projects up to seven days earlier: v3c (19.12.) got v3b's
+        corpus of the day before, faulty images and all — no prepare log and
+        the same ``train_lines`` are the signs.
         """
         try:
             return transkribus.kraken_train_job(
                 action, model_id=model_id, hf_repo=hf_repo, train_project=train_project,
                 base_model=base_model, lrate=lrate, epochs=epochs, batch_size=batch_size,
-                job_id=job_id, stage=stage, lines=lines)
+                job_id=job_id, stage=stage, lines=lines, revision=revision)
         except jobs.JobError as exc:
             return {"ok": False, "error": str(exc)}
 
