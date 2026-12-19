@@ -1580,6 +1580,7 @@ def inspect_upload(tree: Path, repo_id: str = DEFAULT_REPO_ID, *,
         import atr_batch as batch
 
         exts = {e.lower() for e in batch.IMAGE_EXTS}
+        owners: dict[str, list[str]] = {}
         for project in sorted(d for d in tree.iterdir() if d.is_dir()):
             xmls = list((project / "page").glob("*.xml"))
             images = [f for f in project.iterdir()
@@ -1587,6 +1588,8 @@ def inspect_upload(tree: Path, repo_id: str = DEFAULT_REPO_ID, *,
             projects[project.name] = len(xmls)
             pages += len(xmls)
             all_images.extend(images)
+            for f in images:
+                owners.setdefault(f.stem, []).append(project.name)
             image_bytes[project.name] = sum(f.stat().st_size for f in images)
             n_objects = count_objects(x.stem for x in xmls)
             if n_objects is not None:
@@ -1596,6 +1599,23 @@ def inspect_upload(tree: Path, repo_id: str = DEFAULT_REPO_ID, *,
                     f"{project.name}: {len(images)} image(s) against {len(xmls)} "
                     f"XML file(s) — `pagexml-hf` pairs them by stem and would "
                     f"silently drop the odd ones")
+        # `pagexml-hf` pairs an XML with the first image *anywhere in the tree*
+        # whose stem matches, not the one in its own project (parser.py,
+        # `next(i for i in image_files if i.stem == xml_filename.stem)`). Two
+        # volumes that both have a `p0020.jpg` therefore upload one volume's
+        # image under the other's text — same size, plausible script, no error.
+        # On 15.12. that put 38 Schlussredaktion images under Hertwig lines, and
+        # kraken v3/v3b trained on them (val 0.35 / 0.41 against 0.82).
+        shared = {stem: where for stem, where in owners.items() if len(where) > 1}
+        if shared:
+            first = sorted(shared)[:5]
+            problems.append(
+                f"{len(shared)} image stem(s) occur in more than one project "
+                f"({'; '.join(f'{s}: ' + ', '.join(shared[s]) for s in first)}"
+                f"{' …' if len(shared) > 5 else ''}) — `pagexml-hf` pairs XML and "
+                f"image by stem across the whole tree and would give one project's "
+                f"text the other's image. Re-export with distinct names "
+                f"(gt_export writes doc<docId>_p<NNNN>)")
         if not pages:
             problems.append(f"{tree} holds no PAGE XML — nothing to upload")
     if not _REPO_ID_RE.match(repo_id or ""):

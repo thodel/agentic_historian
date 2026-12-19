@@ -601,8 +601,8 @@ def _tree(root: Path, projects=(("lassberg", 2), ("korrespondenten", 1))) -> Pat
     for name, n in projects:
         (root / name / "page").mkdir(parents=True, exist_ok=True)
         for i in range(n):
-            (root / name / f"p{i}.jpg").write_bytes(b"\xff\xd8\xff")
-            (root / name / "page" / f"p{i}.xml").write_text("<PcGts/>",
+            (root / name / f"{name}_p{i}.jpg").write_bytes(b"\xff\xd8\xff")
+            (root / name / "page" / f"{name}_p{i}.xml").write_text("<PcGts/>",
                                                             encoding="utf-8")
     return root
 

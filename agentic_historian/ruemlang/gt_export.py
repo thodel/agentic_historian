@@ -8,8 +8,15 @@ writes, under ``VLM_TEST_ROOT/<tree>``, the Transkribus-export shape that
 ``pagexml-hf`` converts and every ``dh-unibe/image-text_*`` dataset was built
 from::
 
-    <tree>/<prefix>_train/p0003.jpg     <tree>/<prefix>_train/page/p0003.xml
-    <tree>/<prefix>_test/p0008.jpg      <tree>/<prefix>_test/page/p0008.xml
+    <tree>/<prefix>_train/doc13922499_p0003.jpg   <tree>/<prefix>_train/page/doc13922499_p0003.xml
+    <tree>/<prefix>_test/doc13922499_p0008.jpg    <tree>/<prefix>_test/page/doc13922499_p0008.xml
+
+**The document id is in the name** because ``pagexml-hf`` pairs an XML with the
+first image in the *whole tree* whose stem matches, not the one beside it. Until
+18.12. the files were ``p0003.jpg``; a tree holding Hertwig and Schlussredaktion
+then uploaded 38 Schlussredaktion images under Hertwig text, and two kraken
+models trained on them. ``upload-hf`` now refuses a tree with a stem in two
+projects.
 
 **Two projects, and only one goes to the trainer.** The trainer's own
 ``partition`` splits ``_train`` for validation and model selection. ``_test`` is
@@ -30,7 +37,7 @@ is refused rather than rescaled.
 does not matter: a ``TextLine`` without transcription is still a line on the
 page, and removing it would teach the segmenter that it is not there. So every
 line is kept, a page needs three lines rather than three transcribed ones, and
-the XML lies beside its image (``<project>/p0003.xml``), which is where kraken's
+the XML lies beside its image (``<project>/doc<docId>_p0003.xml``), which is where kraken's
 PAGE reader looks for ``imageFilename``. ``scripts/segtrain_kraken.sh`` trains on
 the result.
 """
@@ -105,6 +112,11 @@ def clean_pagexml(xml: str, image_name: str, keep_empty: bool = False) -> tuple[
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + body, stats
 
 
+def page_stem(doc: int, page_nr: int) -> str:
+    """``doc<docId>_p<NNNN>``: unique across volumes, which ``pagexml-hf`` needs."""
+    return f"doc{doc}_p{page_nr:04d}"
+
+
 def export(args) -> int:
     root = Path(config.VLM_TEST_ROOT) / args.tree
     if not args.pages and not args.status:
@@ -131,7 +143,7 @@ def export(args) -> int:
     report = {"tree": str(root), "doc": int(args.doc), "train": [], "test": [], "refused": []}
     for p in pages:
         project = f"{prefix}_test" if p.page_nr in test else f"{prefix}_train"
-        name = f"p{p.page_nr:04d}"
+        name = page_stem(int(args.doc), p.page_nr)
         d = root / project
         xml = tp.download_pagexml(ts, p)
         if not xml:
