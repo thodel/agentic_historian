@@ -37,6 +37,9 @@ CRM = Namespace("http://www.cidoc-crm.org/cidoc-crm/")
 SDH = Namespace("https://sdhss.org/ontology/core/")
 SDH_SLC = Namespace("https://sdhss.org/ontology/social-life-core/")
 CRM_SUP = Namespace("https://sdhss.org/ontology/crm-supplement/")
+#: SDHSS Information Sources and Metadata — in keinem publizierten Profil,
+#: darum als ganzer Namensraum eingefroren (``ontome.NAMESPACES``, ongoing).
+SDH_INFO = Namespace("https://sdhss.org/ontology/sources-information-metadata/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 OWL = Namespace("http://www.w3.org/2002/07/owl#")
 RDF_NS = Namespace("http://www.w3.org/1999/02/22-rdf-syntax-ns#")
@@ -51,6 +54,7 @@ SHB = Namespace("https://tei.dh.unibe.ch/ontology/")
 
 PREFIXES = {
     "crm": str(CRM), "sdh": str(SDH), "sdh-slc": str(SDH_SLC), "crm-sup": str(CRM_SUP),
+    "sdh-info": str(SDH_INFO),
     "prov": str(PROV), "owl": str(OWL), "rdf": str(RDF_NS), "rdfs": str(RDFS_NS),
     "geo": str(GEO), "xsd": str(XSD), "shb": str(SHB), "schema": str(SCHEMA), "skos": str(SKOS),
 }
@@ -116,6 +120,13 @@ TERMS: tuple[Term, ...] = (
     _c(SDH_SLC, "C12", "ontome", "Actor's Social Role: ein Beruf/Amt als Rolle"),
     _c(SDH_SLC, "C13", "ontome", "Social Role Embodiment: diese Person in dieser Rolle, mit Zeit"),
     _c(CRM_SUP, "C9", "ontome", "Group Type: Familie, Orden, Gericht … (SSRQ org_type)"),
+    # ── Faktoid-Ebene (SDHSS Information Sources and Metadata, ongoing) ──────
+    _c(SDH_INFO, "C23", "ontome", "Factoid: was eine Quelle über Personen, Orte, Dinge sagt — "
+       "hier eine Rollenzuweisung des Datensatzes (KG_FACTOIDS=1); ⊂ E89"),
+    _c(SDH_INFO, "C15", "ontome", "Reference: eine Nennung im Dokument — die Umschreibung von "
+       "P67, die SDHSS dafür vorsieht (KG_FACTOIDS=1); ⊂ E73"),
+    _c(SDH_INFO, "C4", "ontome", "Asserted Actor's Role: die Rolle eines Akteurs, wie das Dokument "
+       "sie nennt — Teil (P148) eines Factoids; ⊂ E89"),
     # ── Properties aus CIDOC CRM 7.1.3 ──────────────────────────────────────
     _p(CRM, "P1_is_identified_by", "ontome"),
     _p(CRM, "P2_has_type", "ontome", "Range ist E55, **kein Literal** — der Korpusexporter schrieb bis KG-12 "
@@ -136,6 +147,8 @@ TERMS: tuple[Term, ...] = (
     _p(CRM, "P129_is_about", "ontome", "Dodis-Thema"),
     _p(CRM, "P140_assigned_attribute_to", "ontome", "Korpus: E13 → die ausgewählte Lesung (ersetzt sdhss:selectedIn)"),
     _p(CRM, "P141_assigned", "ontome", "Korpus: E13 → E55 «closest»"),
+    _p(CRM, "P148_has_component", "ontome", "E89 → E89: das Dokument hat das Factoid als Teil, "
+       "das Factoid seine Rollen (C4)"),
     _p(CRM, "P152_has_parent", "ontome", "SSRQ fatherOf/motherOf, umgekehrt gelesen"),
     _p(CRM, "P168_place_is_defined_by", "ontome", "WKT «POINT(lon lat)»"),
     _p(CRM, "P177_assigned_property_of_type", "ontome", "die Rolle als E55"),
@@ -152,6 +165,10 @@ TERMS: tuple[Term, ...] = (
     _p(SDH, "P99", "ontome", "has group type: E74 → crm-sup:C9; Korpus: ORG / SOCIAL_GROUP"),
     _p(SDH_SLC, "P26", "ontome", "is embodiment by: C13 → E21"),
     _p(SDH_SLC, "P33", "ontome", "is embodiment of: C13 → C12"),
+    _p(SDH_INFO, "P21", "ontome", "is present in: C15 → E73, die Nennung im Dokument"),
+    _p(SDH_INFO, "P23", "ontome", "refers to: C15 → E1, wen oder was die Nennung meint"),
+    _p(SDH_INFO, "P6", "ontome", "is role of: C4 → E39, der Akteur in der Rolle"),
+    _p(SDH_INFO, "P9", "ontome", "is in the role of: C4 → sdh-slc:C12, die Rolle"),
     # ── W3C ──────────────────────────────────────────────────────────────────
     _p(RDF_NS, "type", "w3c"),
     _p(RDFS_NS, "label", "w3c", range=LITERAL),
