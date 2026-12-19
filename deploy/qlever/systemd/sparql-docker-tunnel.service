@@ -1,0 +1,28 @@
+# tei, user unit of dh: the Bestandsgraph (idhefix 127.0.0.1:7019) on the docker
+# bridge of tei, 172.17.0.1:7019, so the Swiss History Bot's containers reach it
+# as http://host.docker.internal:7019/ (ch-h-bot PR 700, SPARQL_ENDPOINTS
+# «bestand») — the way dodis, infoclio and the factoid instance are reached.
+# No nginx route: the endpoint is internal, not public.
+#
+# A unit of its own and not a second -L in sparql-tunnel.service: with
+# ExitOnForwardFailure, a docker bridge that is not up yet (boot order) would
+# take the loopback forward down with it, and that one serves agentic_historian.
+#
+# idhefix restricts the key with permitopen; 127.0.0.1:7019 is already in its
+# line of ~tobias/.ssh/authorized_keys (sparql-tunnel.service).
+#
+#   cp deploy/qlever/systemd/sparql-docker-tunnel.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now sparql-docker-tunnel.service
+[Unit]
+Description=SSH tunnel tei 172.17.0.1:7019 -> idhefix QLever Bestandsgraph (for the bot's containers)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -i %h/.ssh/id_ed25519_idhefix_mcp -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+    -L 172.17.0.1:7019:127.0.0.1:7019 tobias@130.92.59.240
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
