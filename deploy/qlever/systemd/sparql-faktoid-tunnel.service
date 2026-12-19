@@ -1,0 +1,24 @@
+# tei, user unit of dh — PROVISIONAL (agentic_historian PR 969): forwards the
+# factoid QLever on idhefix (127.0.0.1:7020) to the docker bridge of tei,
+# 172.17.0.1:7020, so the bot's containers reach it as
+# http://host.docker.internal:7020/ — the way dodis and infoclio are reached.
+# No nginx route: the endpoint is internal, not public.
+#
+# On idhefix the tei key needs permitopen="127.0.0.1:7020" in
+# ~/.ssh/authorized_keys of tobias, or the forward is refused.
+#
+#   cp deploy/qlever/systemd/sparql-faktoid-tunnel.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now sparql-faktoid-tunnel.service
+[Unit]
+Description=SSH tunnel tei 172.17.0.1:7020 -> idhefix QLever mit Faktoid-Ebene (provisorisch)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -i %h/.ssh/id_ed25519_idhefix_mcp -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+    -L 172.17.0.1:7020:127.0.0.1:7020 tobias@130.92.59.240
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
