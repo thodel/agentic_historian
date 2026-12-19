@@ -112,3 +112,21 @@ def test_rejects_foreign_origin_unknown_lines_and_images(client):
     assert c.get("/api/line-image?letter=7&line=p1__0", auth=ANNA).status_code == 200
     assert c.get("/api/line-image?letter=9&line=p2__0", auth=ANNA).status_code == 404   # not its turn
     assert c.get("/api/line-image?letter=7&line=../m2", auth=ANNA).status_code == 404
+
+
+def test_imports_without_the_old_pages_secrets(tmp_path):
+    """On tei the old correction page's users.json still exists; importing the trial
+    must not build that page (it would demand KORREKTUR_EXPORT_TOKEN and crash)."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    from correction_web import users
+    old = tmp_path / "old-users.json"
+    users.set_password(old, *ANNA)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("KORREKTUR_", "M2_"))}
+    env["KORREKTUR_USERS"] = str(old)
+    root = Path(__file__).resolve().parents[1]
+    r = subprocess.run([sys.executable, "-c", "import correction_web.study"], cwd=root, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-600:]
