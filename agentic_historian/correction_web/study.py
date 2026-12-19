@@ -21,6 +21,8 @@ Configuration: ``M2_DATA`` (folder with ``manifest.json`` and ``lines/``),
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -28,6 +30,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -35,7 +38,10 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 from starlette.routing import Route
 
 from correction_web import users
-from correction_web.app import MAX_LINE_CHARS, _basic_user, _error, _same_origin
+
+# Not imported from correction_web.app: importing that module builds the old
+# correction page, which needs its own secrets wherever its users.json exists.
+MAX_LINE_CHARS = 2000
 
 STUDY_HTML = (Path(__file__).parent / "study.html").read_text(encoding="utf-8")
 LINE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
@@ -58,6 +64,28 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_editor ON events (editor, letter);
 """
+
+
+def _basic_user(request: Request, directory: users.Directory) -> str | None:
+    """The person's login name if name and password are right, else None."""
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "basic":
+        return None
+    try:
+        user, _, given = base64.b64decode(value, validate=True).decode("utf-8").partition(":")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    name = user.strip().lower()
+    return name if directory.check(name, given) else None
+
+
+def _same_origin(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    return origin is None or urlsplit(origin).netloc == request.headers.get("host", "")
+
+
+def _error(message: str, status: int, **extra) -> JSONResponse:
+    return JSONResponse({"error": message, **extra}, status_code=status)
 
 
 class ConfigError(RuntimeError):
@@ -127,7 +155,7 @@ def build_app(trial: Trial | None = None, log: Log | None = None,
 
     def guarded(handler):
         async def wrapper(request: Request) -> Response:
-            user = _basic_user(request, "", directory)
+            user = _basic_user(request, directory)
             if user is None:
                 return Response("Anmeldung erforderlich.", status_code=401,
                                 headers={"WWW-Authenticate": 'Basic realm="Versuch", charset="UTF-8"'})
