@@ -224,6 +224,27 @@ def test_escher_is_valid_and_dates_follow_the_edition(e_graph):
     assert begin is None or str(begin).endswith("-01-01")
 
 
+def test_a_letter_without_year_gets_no_placeholder_year(e_graph):
+    """Die Edition schreibt für «19. August, Jahr unbekannt» ``1000-08-19`` (K_5513, B5513);
+    das ist kein Datum. Im Graphen stand der Brief im Jahr 1000 — jetzt hat sein Schreiben
+    keine Zeitspanne, Tag und Monat stehen als Notiz."""
+    rep, g = e_graph
+    c = _creation(_doc("escher", "K_5513"))
+    assert g.value(c, CRM["P4_has_time-span"]) is None
+    assert not [o for o in g.objects(None, CRM["P82a_begin_of_the_begin"]) if str(o) < "1700"]
+    assert not [o for o in g.objects(None, CRM["P82b_end_of_the_end"]) if str(o) < "1700"]
+    notes = [str(n) for n in g.objects(c, CRM["P3_has_note"])]
+    assert any("19. August" in n and "ohne Jahr" in n for n in notes), notes
+    assert rep.withheld["year_unknown"] == 1
+
+
+def test_escher_year_1000_is_the_editions_unknown_year():
+    row = dict(date_when="1000-10-26", date_when2=None, date_text="26. Oktober", year=None, year_end=None)
+    assert escher.letter_dates(row) == (None, None, "Datierung der Edition: 26. Oktober, ohne Jahr")
+    row.update(date_when="1854-10-26", date_text="26. Oktober 1854", year=1854, year_end=1854)
+    assert escher.letter_dates(row) == ("1854-10-26", "1854-10-26", None)
+
+
 def test_the_e6_acceptance_query_runs(e_graph):
     """«Alle Briefe von Escher an Personen mit HLS-Artikel zwischen 1850 und 1860.»"""
     _, g = e_graph
