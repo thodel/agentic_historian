@@ -55,6 +55,28 @@ PROFILES: dict[int, str] = {
     507: "Person - Birth and Death — E67/E69 mit Ort (sdh:C13) und Gebäude",
 }
 
+#: OntoMe-Namensräume, deren Begriffe in **keinem publizierten Profil** stehen
+#: und darum als ganzer Namensraum eingefroren werden. Die Faktoid-Ebene
+#: (Anforderungen an den Wissensgraphen, 18.12.2026) braucht C23 Factoid,
+#: C15 Reference und C4 Asserted Actor's Role aus «SDHSS Information Sources
+#: and Metadata»; gesucht am 19.12.2026 in 36 Profilen, deren Name nach
+#: Quellen, Information, Annotation oder Prosopographie klingt — keines führt
+#: C23. Der Namensraum ist in OntoMe **ongoing**, nicht validiert.
+#:
+#: Quelle ist ``/namespace/<id>/json`` (das WebVOWL-Format, das OntoMe für
+#: die Grafik ausliefert): Klassen und Properties mit Domain und Range als
+#: OntoMe-Ids, aber **ohne Hierarchie**. Die Oberklassen der eigenen Klassen
+#: kommen darum von ihren Klassenseiten (``_class_page``), wie bei
+#: ``resolve_parents``.
+NAMESPACES: dict[int, str] = {
+    74: "SDHSS Information Sources and Metadata (ongoing) — C23 Factoid, "
+        "C15 Reference, C4 Asserted Actor's Role, C16 Chunk",
+}
+
+#: Die URI einer CIDOC-Klasse ist «E73_Information_Object», die einer
+#: SDHSS-Klasse nur ihr Kürzel «C23» — gemessen an den amtlichen URIs.
+_CRM_BASE = "http://www.cidoc-crm.org/cidoc-crm/"
+
 
 @dataclass(frozen=True)
 class OntoClass:
@@ -96,6 +118,7 @@ class Vocabulary:
     properties: dict[str, OntoProperty] = field(default_factory=dict)
     fetched_at: str = ""
     profile_ids: tuple[int, ...] = ()
+    namespace_ids: tuple[int, ...] = ()
 
     def class_by_id(self, cid: int) -> Optional[OntoClass]:
         return self._by_id.get(cid)
@@ -156,8 +179,106 @@ def fetch_profile(profile_id: int) -> tuple[list, list]:
     return classes, props
 
 
+def _term_uri(base: str, label: str) -> str:
+    if base == _CRM_BASE:
+        return base + label.strip().replace(" ", "_")
+    return base + label.strip().split(" ", 1)[0]
+
+
+def namespace_records(raw: dict, ns_base: str,
+                      parents_of=None) -> tuple[list, list]:
+    """Das WebVOWL-JSON eines Namensraums in die Form der Profil-Schnappschüsse
+    (``classes-profile.json``/``properties-profile.json``), damit ``load`` beide
+    gleich liest.
+
+    Fremde Klassen (die Domain E73 eines SDHSS-Property) kommen mit: ihre
+    OntoMe-Id ist die, auf die Domain und Range zeigen, und ``load`` hängt sie
+    an die schon bekannte Klasse derselben URI. ``parents_of(id)`` liefert die
+    Oberklassen der **eigenen** Klassen; ohne es bleiben sie leer.
+    """
+    classes, props = [], []
+    for a in raw.get("classAttribute") or []:
+        base, label = a.get("baseIri") or "", a.get("label") or ""
+        if not base or not label:
+            continue
+        own = base == ns_base
+        classes.append({
+            "classID": int(a["id"]), "classURI": _term_uri(base, label),
+            "classIdentifierInNamespace": label.split(" ", 1)[0],
+            "classLabel": label.split(" ", 1)[1] if " " in label else label,
+            "namespaceURI": base,
+            "parentClasses": sorted(parents_of(int(a["id"]))) if (own and parents_of) else [],
+        })
+    for a in raw.get("propertyAttribute") or []:
+        base, label = a.get("baseIri") or "", a.get("label") or ""
+        if base != ns_base or a.get("domain") is None or a.get("range") is None:
+            continue
+        props.append({
+            "propertyID": int(a["id"]), "propertyURI": _term_uri(base, label),
+            "propertyIdentifierInNamespace": label.split(" ", 1)[0],
+            "propertyLabel": label.split(" ", 1)[1] if " " in label else label,
+            "namespaceURI": base,
+            "propertyDomain": int(a["domain"]), "propertyRange": int(a["range"]),
+        })
+    classes.sort(key=lambda r: r["classID"])
+    props.sort(key=lambda r: r["propertyID"])
+    return classes, props
+
+
+def fetch_namespace(ns_id: int) -> tuple[list, list, str]:
+    import requests
+    r = requests.get(f"{SITE}/namespace/{ns_id}/json", timeout=120,
+                     headers={"Accept": "application/json"})
+    r.raise_for_status()
+    raw = r.json()
+    ns = (raw.get("namespace") or [{}])[0]
+    base = ns.get("baseIri") or ""
+    if not base:
+        raise ValueError(f"OntoMe-Namensraum {ns_id} ohne baseIri")
+
+    def parents_of(cid: int) -> list[int]:
+        return _class_page(cid)["parents"]
+
+    classes, props = namespace_records(raw, base, parents_of)
+    if not props:
+        raise ValueError(f"OntoMe-Namensraum {ns_id} liefert keine Properties")
+    return classes, props, str(ns.get("name") or "")
+
+
+def _write_namespaces(namespace_ids: Iterable[int], out_dir: Path) -> dict:
+    out = {}
+    for nid in namespace_ids:
+        classes, props, label = fetch_namespace(nid)
+        (out_dir / f"namespace-{nid}.classes.json").write_text(
+            json.dumps(classes, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8")
+        (out_dir / f"namespace-{nid}.properties.json").write_text(
+            json.dumps(props, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8")
+        out[str(nid)] = {
+            "label": label, "reason": NAMESPACES.get(nid, ""),
+            "source": f"{SITE}/namespace/{nid}/json",
+            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "classes": len(classes), "properties": len(props)}
+    return out
+
+
+def refresh_namespaces(namespace_ids: Iterable[int] = tuple(NAMESPACES),
+                       out_dir: Path = SNAPSHOT_DIR) -> dict:
+    """Nur die Namensräume neu holen; die Profile bleiben, wie sie sind.
+    Ein Profil-Refresh ändert Begriffe, die der ganze Graph benutzt — das ist
+    ein eigener Schritt mit eigener Prüfung, kein Beifang."""
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["namespaces"] = _write_namespaces(namespace_ids, out_dir)
+    (out_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+        encoding="utf-8")
+    return manifest["namespaces"]
+
+
 def refresh(profile_ids: Iterable[int] = tuple(PROFILES),
-            out_dir: Path = SNAPSHOT_DIR) -> dict:
+            out_dir: Path = SNAPSHOT_DIR,
+            namespace_ids: Iterable[int] = tuple(NAMESPACES)) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     before = load(out_dir) if (out_dir / "manifest.json").exists() else None
     manifest = {"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -174,6 +295,7 @@ def refresh(profile_ids: Iterable[int] = tuple(PROFILES),
             "label": classes[0].get("profileLabel", ""),
             "reason": PROFILES.get(pid, ""),
             "classes": len(classes), "properties": len(props)}
+    manifest["namespaces"] = _write_namespaces(namespace_ids, out_dir)
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
         encoding="utf-8")
@@ -202,7 +324,11 @@ def refresh(profile_ids: Iterable[int] = tuple(PROFILES),
 _RE_URI = re.compile(r'id="official-uri">\s*([^<\s]+)\s*<')
 _RE_IDENT = re.compile(r"<h3>\s*Identifier:\s*([^<]+?)\s*</h3>")
 _RE_TITLE = re.compile(r"<title>\s*([^<|]+?)\s*(?:\||</title>)")
-_RE_SUBCLASS_BLOCK = re.compile(r"Subclass of:(.*?)(?:Superclass of:|</section>|<h3)", re.S)
+#: Der Block endet spätestens an der Scope Note: deren Text verlinkt selbst
+#: Klassen, und die sind keine Oberklassen (gemessen 19.12.2026: C16 Chunk
+#: bekam so C25 Chunk Type als Elternteil, C4 Asserted Actor's Role E39 Actor).
+_RE_SUBCLASS_BLOCK = re.compile(
+    r"Subclass of:(.*?)(?:Superclass of:|Scope note:|</section>|<h3)", re.S)
 _RE_CLASS_LINK = re.compile(r'href="/class/(\d+)/namespace/\d+"')
 
 
@@ -269,10 +395,21 @@ def load(snapshot_dir: Path = SNAPSHOT_DIR) -> Vocabulary:
     manifest = json.loads((snapshot_dir / "manifest.json").read_text(encoding="utf-8"))
     voc = Vocabulary(fetched_at=manifest.get("fetched_at", ""),
                      profile_ids=tuple(int(p) for p in manifest.get("profiles", {})))
-    for pid in voc.profile_ids:
-        for raw in json.loads((snapshot_dir / f"profile-{pid}.classes.json").read_text(encoding="utf-8")):
+    voc.namespace_ids = tuple(int(n) for n in manifest.get("namespaces", {}))
+    quellen = [(f"profile-{pid}", (pid,)) for pid in voc.profile_ids]
+    # Ein Namensraum ist kein Profil: seine Begriffe tragen kein Profil.
+    quellen += [(f"namespace-{nid}", ()) for nid in voc.namespace_ids]
+    for stem, profil in quellen:
+        for raw in json.loads((snapshot_dir / f"{stem}.classes.json").read_text(encoding="utf-8")):
             uri = raw["classURI"]
             known = voc.classes.get(uri)
+            if known is not None and not profil:
+                # Eine Klasse, die ein Profil schon führt, behält dessen Daten;
+                # der Namensraum steuert nur seine OntoMe-Id bei.
+                voc.classes[uri] = OntoClass(**{**known.__dict__, "ids": tuple(sorted(
+                    set(known.ids) | {int(raw["classID"])})), "parents": tuple(sorted(
+                    set(known.parents) | set(int(x) for x in raw.get("parentClasses") or [])))})
+                continue
             voc.classes[uri] = OntoClass(
                 uri=uri, id=int(raw["classID"]),
                 identifier=str(raw.get("classIdentifierInNamespace") or ""),
@@ -281,9 +418,9 @@ def load(snapshot_dir: Path = SNAPSHOT_DIR) -> Vocabulary:
                 namespace=str(raw.get("namespaceURI") or ""),
                 parents=tuple(sorted(set(int(x) for x in (raw.get("parentClasses") or []))
                                      | set(known.parents if known else ()))),
-                profiles=tuple(sorted(set((known.profiles if known else ()) + (pid,)))),
+                profiles=tuple(sorted(set((known.profiles if known else ()) + profil))),
                 ids=tuple(sorted(set((known.ids if known else ()) + (int(raw["classID"]),)))))
-        for raw in json.loads((snapshot_dir / f"profile-{pid}.properties.json").read_text(encoding="utf-8")):
+        for raw in json.loads((snapshot_dir / f"{stem}.properties.json").read_text(encoding="utf-8")):
             uri = raw["propertyURI"]
             # Dieselbe Property kann in OntoMe mehrmals vorkommen, je Domain —
             # «P8 took place on or within» steht für E67 und für E69 getrennt —
@@ -304,7 +441,7 @@ def load(snapshot_dir: Path = SNAPSHOT_DIR) -> Vocabulary:
                 domain_max=_qty(raw.get("domainInstancesMaxQuantifier")),
                 range_min=_qty(raw.get("rangeInstancesMinQuantifier")),
                 range_max=_qty(raw.get("rangeInstancesMaxQuantifier")),
-                profiles=tuple(sorted(set((known.profiles if known else ()) + (pid,)))))
+                profiles=tuple(sorted(set((known.profiles if known else ()) + profil))))
     by_id_path = snapshot_dir / "classes-by-id.json"
     if by_id_path.exists():
         for raw in json.loads(by_id_path.read_text(encoding="utf-8")).values():
@@ -341,6 +478,7 @@ def status(snapshot_dir: Path = SNAPSHOT_DIR) -> str:
         ns.setdefault(p.namespace, [0, 0])[1] += 1
     lines = [f"OntoMe-Schnappschuss vom {voc.fetched_at}",
              f"  Profile     {', '.join(str(p) for p in voc.profile_ids)}",
+             f"  Namensräume {', '.join(str(n) for n in voc.namespace_ids) or '—'}",
              f"  Klassen     {len(voc.classes)}",
              f"  Properties  {len(property_uris(voc))} ({len(voc.properties)} Domain-Lesarten)",
              "  je Namensraum (Klassen/Properties):"]
@@ -354,6 +492,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--refresh", action="store_true", help="Profile neu holen")
     ap.add_argument("--status", action="store_true", help="was im Schnappschuss liegt")
+    ap.add_argument("--namespaces", action="store_true",
+                    help="nur die Namensräume (NAMESPACES) neu holen, Profile unverändert")
     ap.add_argument("--resolve", action="store_true",
                     help="nur die Elternklassen ausserhalb der Profile nachschlagen")
     ap.add_argument("--dir", type=Path, default=SNAPSHOT_DIR)
@@ -366,11 +506,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"  {k}: {len(v)}")
                 for u in v[:20]:
                     print(f"    {u}")
+    if args.namespaces and not args.refresh:
+        for nid, m in refresh_namespaces(out_dir=args.dir).items():
+            print(f"Namensraum {nid}: {m['classes']} Klassen, {m['properties']} Properties ({m['label']})")
     if args.refresh or args.resolve:
         r = resolve_parents(out_dir=args.dir)
         print(f"Elternklassen nachgeschlagen: {r['fetched']} neu, {r['cached']} im Vorrat, "
               f"{r['open']} offen, ohne amtliche URI: {r['unresolved']}")
-    if args.status or not (args.refresh or args.resolve):
+    if args.status or not (args.refresh or args.resolve or args.namespaces):
         print(status(args.dir))
     return 0
 

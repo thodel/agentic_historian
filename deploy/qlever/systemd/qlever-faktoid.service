@@ -1,0 +1,32 @@
+# idhefix, user unit of tobias — PROVISIONAL (agentic_historian PR 969):
+# a second QLever beside qlever-bestand, serving the Bestandsgraph WITH the
+# factoid layer (KG_FACTOIDS=1), so it can be tried from the bot before the
+# layer is decided. Built once by hand into ~/kg-faktoid/kg, no nightly
+# refresh. Port 127.0.0.1:7020; tei reaches it through sparql-faktoid-tunnel.
+#
+#   cp deploy/qlever/systemd/qlever-faktoid.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now qlever-faktoid.service
+#
+# When the layer is decided: disable the unit and take it and ~/kg-faktoid away.
+[Unit]
+Description=QLever Bestandsgraph mit Faktoid-Ebene, provisorisch (127.0.0.1:7020)
+After=network-online.target
+
+[Service]
+# Only for QLEVER_ACCESS_TOKEN. Everything else is spelled out below on
+# purpose: values from EnvironmentFile= override Environment= whatever the
+# order, and that file sets KG_DIR to the production graph (~/kg).
+EnvironmentFile=%h/.config/qlever/env
+ExecStartPre=-/usr/bin/podman rm -f --ignore ah-qlever-faktoid
+ExecStart=/usr/bin/podman run --rm --name ah-qlever-faktoid --userns=keep-id --user %U:%G \
+    -p 127.0.0.1:7020:7020 -v %h/kg-faktoid/kg:/data -w /data \
+    -e QLEVER_ACCESS_TOKEN \
+    --entrypoint bash docker.io/adfreiburg/qlever@sha256:7f26dc0ba0f2573144deb414f46a1d5501599dbe58313e4fb1968db30b1d6445 \
+    -c 'exec qlever-server -i index/ah-faktoid -p 7020 -m 8G -c 4G -a "$${QLEVER_ACCESS_TOKEN}"'
+ExecStop=/usr/bin/podman stop --ignore -t 10 ah-qlever-faktoid
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=default.target

@@ -23,6 +23,7 @@ URIs liegen unter ``https://tei.dh.unibe.ch/id/<quelle>/<art>/<schlüssel>``.
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from typing import Iterable, Optional
 from rdflib import Graph, Literal, Namespace, URIRef, RDF, RDFS, XSD
 
 from knowledge_hub.ontology.registry import (
-    CRM, SDH, SDH_SLC, CRM_SUP, PROV, OWL, GEO, PREFIXES,
+    CRM, SDH, SDH_SLC, SDH_INFO, CRM_SUP, PROV, OWL, GEO, PREFIXES,
 )
 
 AH = Namespace("https://tei.dh.unibe.ch/id/")
@@ -46,6 +47,14 @@ def slug(value: str) -> str:
     return re.sub(r"-+", "-", s).strip("-") or "x"
 
 
+def _kind_key(entity: URIRef) -> str:
+    """«person-123» aus «…/dodis/person/123»: Art **und** Schlüssel. Nur der
+    Schlüssel genügt nicht — Person 123 und Ort 123 im selben Dokument ergaben
+    dieselbe Reference (gemessen am Dodis-Fixture: 104 P67, 103 Reference)."""
+    teile = str(entity).rstrip("/").rsplit("/", 2)
+    return slug("-".join(teile[-2:])) if len(teile) >= 2 else slug(str(entity))
+
+
 @dataclass(frozen=True)
 class Dataset:
     """Der Datensatz, aus dem ein Bestand stammt — als prov:Entity im Graphen."""
@@ -56,7 +65,16 @@ class Dataset:
 
 
 class Build:
-    def __init__(self, dataset: Dataset, ns: Namespace = AH):
+    def __init__(self, dataset: Dataset, ns: Namespace = AH,
+                 factoids: Optional[bool] = None):
+        """``factoids``: die Faktoid-Ebene **zusätzlich** bauen (Anforderungen
+        an den Wissensgraphen, 18.12.2026, M-1/M-4). Ohne Angabe gilt
+        ``KG_FACTOIDS=1`` aus der Umgebung — so lässt sie sich an einem
+        Bestand messen, ohne einen Exporter anzufassen. Der bisherige Graph
+        bleibt unverändert daneben stehen (P67, E13), damit die festen
+        Abfragen und der Bot weiterlaufen."""
+        self.factoids = (os.environ.get("KG_FACTOIDS") == "1"
+                         if factoids is None else factoids)
         self.g = Graph()
         for pre, uri in PREFIXES.items():
             self.g.bind(pre, uri)
@@ -232,6 +250,22 @@ class Build:
         Dokument, weil es hier keine Lesung gibt — der Datensatz selbst
         verweist."""
         self.g.add((doc, CRM["P67_refers_to"], entity))
+        if self.factoids:
+            self.reference(doc, entity)
+
+    def reference(self, doc: URIRef, entity: URIRef) -> URIRef:
+        """sdh-info:C15 Reference — die Nennung als eigener Knoten, die
+        Umschreibung von P67, die SDHSS dafür vorsieht: P21 das Dokument,
+        P23 die Entität. Hier hängen später Wortlaut (P24) und Stelle (P25),
+        wo ein Bestand sie hergibt (M-2); und die Zuordnung «diese Nennung
+        meint diese Person» bleibt so ein eigener Schritt (M-5)."""
+        u = URIRef(f"{doc}/reference/{_kind_key(entity)}")
+        g = self.g
+        g.add((u, RDF.type, SDH_INFO["C15"]))
+        g.add((u, SDH_INFO["P21"], doc))
+        g.add((u, SDH_INFO["P23"], entity))
+        g.add((u, PROV["wasDerivedFrom"], self.dataset_uri))
+        return u
 
     def about(self, doc: URIRef, topic: URIRef) -> None:
         self.g.add((doc, CRM["P129_is_about"], topic))
@@ -251,7 +285,55 @@ class Build:
         self.g.add((u, CRM["P141_assigned"], person))
         self.g.add((u, CRM["P177_assigned_property_of_type"], self.type_(role, "role")))
         self.g.add((u, PROV["wasDerivedFrom"], self.dataset_uri))
+        if self.factoids:
+            self.role_factoid(doc, person, role)
         return u
+
+    def factoid(self, doc: URIRef, kind: str, key: str) -> URIRef:
+        """sdh-info:C23 Factoid — eine Aussage des Dokuments, Teil von ihm
+        (P148), mit dem Typ der Aussage (P2, M-3) und seiner Herkunft."""
+        u = URIRef(f"{doc}/factoid/{slug(kind)}/{slug(key)}")
+        g = self.g
+        g.add((u, RDF.type, SDH_INFO["C23"]))
+        g.add((doc, CRM["P148_has_component"], u))
+        g.add((u, CRM["P2_has_type"], self.type_(kind, "factoid-type")))
+        g.add((u, PROV["wasDerivedFrom"], self.dataset_uri))
+        return u
+
+    def role_factoid(self, doc: URIRef, person: URIRef, role: str) -> URIRef:
+        """«Das Dokument nennt Person P in der Rolle R» als Factoid: C23 mit
+        einer sdh-info:C4 Asserted Actor's Role als Teil (P148), P6 der
+        Akteur, P9 die Rolle als sdh-slc:C12. Dasselbe, was ``role`` als E13
+        sagt — aber als Aussage der Quelle, an der weitere Rollen desselben
+        Vorgangs hängen können (M-4)."""
+        local = _kind_key(person)
+        g = self.g
+        if not any((person, RDF.type, c) in g
+                   for c in (CRM["E21_Person"], CRM["E74_Group"])):
+            # Kein Akteur: Bullinger gibt auch Orten eine «Rolle» (Empfangsort).
+            # C4 verlangt einen Akteur (P6 → E39) — die Prüfung hat das beim
+            # ersten Bau gemeldet. Hier sagt das Factoid «das Dokument nennt X
+            # als R»: der Typ ist R, die Nennung (C15) sein Teil.
+            f = self.factoid(doc, role, local)
+            g.add((f, CRM["P148_has_component"], self.reference(doc, person)))
+            return f
+        f = self.factoid(doc, "rolle", f"{role}-{local}")
+        r = URIRef(f"{f}/actor-role")
+        g.add((r, RDF.type, SDH_INFO["C4"]))
+        g.add((f, CRM["P148_has_component"], r))
+        g.add((r, SDH_INFO["P6"], person))
+        g.add((r, SDH_INFO["P9"], self._social_role(role)))
+        g.add((r, PROV["wasDerivedFrom"], self.dataset_uri))
+        return f
+
+    def _social_role(self, role: str) -> URIRef:
+        """Die sdh-slc:C12, die auch ``occupation`` prägt — eine Rolle, ein Knoten."""
+        r = self.ns[f"{slug(self.ds.key)}/social-role/{slug(role)}"]
+        if (r, RDF.type, SDH_SLC["C12"]) not in self.g:
+            self.g.add((r, RDF.type, SDH_SLC["C12"]))
+            self.g.add((r, RDFS.label, Literal(role)))
+            self.g.add((r, PROV["wasDerivedFrom"], self.dataset_uri))
+        return r
 
     # ── Beziehungen zwischen Personen und Gruppen ─────────────────────────
     def parent(self, child: URIRef, parent: URIRef) -> None:
