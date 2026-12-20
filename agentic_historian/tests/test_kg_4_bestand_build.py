@@ -249,6 +249,51 @@ def test_nginx_refuses_admin_parameters_and_strips_the_bearer_header():
     assert 'proxy_set_header   Authorization     "";' in conf
 
 
+
+def _zone_map(conf: str, name: str) -> list[tuple[str, str]]:
+    body = re.search(r'map "[^"]+" \$' + name + r' \{(.*?)\n\}', conf, re.S).group(1)
+    return re.findall(r'^\s*"([^"]+)"\s+(\d);', body, re.M)
+
+
+def _refused(rows, value: str) -> bool:
+    for pat, out in rows:
+        if pat.startswith("~"):
+            flags = re.I if pat.startswith("~*") else 0
+            if re.search(pat.lstrip("~*"), value, flags) and out == "1":
+                return True
+        elif pat == value and out == "1":
+            return True
+    return False
+
+
+def test_unknown_addresses_get_ten_queries_a_minute_get_only_and_no_service():
+    """Öffentlich seit 20.12.2026: Unbekannte (ausserhalb 130.92.0.0/16) 10 Abfragen
+    pro Minute, nur GET, kein SERVICE (QLever öffnet die Verbindung, gemessen)."""
+    zones = (QDIR / "nginx-sparql-zones.conf").read_text(encoding="utf-8")
+    assert "rate=10r/m" in zones and "130.92.0.0/16  1;" in zones
+    assert re.search(r"map \$sparql_known \$sparql_key \{\s*0\s+\$binary_remote_addr;\s*1\s+\"\";", zones)
+    post = _zone_map(zones, "sparql_post_refused")
+    assert _refused(post, "0:POST") and not _refused(post, "1:POST") and not _refused(post, "0:GET")
+    svc = _zone_map(zones, "sparql_service_refused")
+    for bad in ("query=SELECT+*+WHERE+%7B+SERVICE+%3Chttp%3A%2F%2Fx%2F%3E",
+                "query=select+*+where+%7Bservice",
+                "query=SELECT+*+WHERE+%7B+%53ERVICE",
+                "query=SELECT+*+WHERE+%7B+%5Cu0053ERVICE",
+                "query=SELECT+*+WHERE+%7B+\\u0053ERVICE"):
+        assert _refused(svc, "0:" + bad), bad
+        assert not _refused(svc, "1:" + bad), bad
+    for ok in ("query=SELECT+%3Fs+WHERE+%7B+%3Fs+%3Fp+%3Fo+%7D+LIMIT+10",
+               "query=ASK+%7B%7D&format=json"):
+        assert not _refused(svc, "0:" + ok), ok
+    snippet = (QDIR / "nginx-qlever.conf").read_text(encoding="utf-8")
+    for line in ("if ($sparql_post_refused)    { return 405; }",
+                 "if ($sparql_service_refused) { return 403; }",
+                 "limit_req          zone=sparql_anon burst=10 nodelay;",
+                 "limit_conn         sparql_conn 2;",
+                 "limit_req_status   429;"):
+        assert line in snippet, line
+
+
 def test_the_units_run_the_refresh_and_keep_the_tunnel_up():
     unit = (QDIR / "systemd" / "qlever-refresh.service").read_text(encoding="utf-8")
     assert "EnvironmentFile=%h/.config/qlever/env" in unit and "refresh_bestand.sh" in unit
