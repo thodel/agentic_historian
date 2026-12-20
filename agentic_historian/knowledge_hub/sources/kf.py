@@ -36,6 +36,17 @@ Human-Lineage-Schicht auflösbar; ``medium`` nur eine E42 vom Typ
 ``hls-kandidat`` mit der Begründung als Notiz, nie ``sameAs`` und nie von
 Human Lineage gelesen (die liest nur ``hls``/``gnd``). ``--no-hls-map`` baut
 ohne.
+
+**Ein Register mit der SSRQ.** Die ``per``- und ``org``-Ids des KF-Registers
+sind Ids des Personen- und Familienregisters der Rechtsquellenstiftung, das
+auch die SSRQ nutzt (gemessen 20.12.2026: 5 088 von 5 260 Personen-Ids stehen
+im SSRQ-Register, ``per000089`` ist dort wie hier Rudolf von
+Habsburg-Österreich mit Familie ``org000088``). ``crosswalks/kf_ssrq_register.json``
+(gebaut von ``crosswalks/kf_ssrq.py``, Name und Lebensdaten geprüft) gibt die
+Ids, für die das hält: sie bekommen ``owl:sameAs`` auf die Register-URI
+(``http://ssrq-sds-fds.ch/Register/#per000089``), dieselbe, die ``ssrq.py`` dem
+Eintrag gibt. ``--no-ssrq-map`` baut ohne. Ein ``org_ref`` mit mehreren Ids
+(«org005387 org000000», 78 Personen) ergibt je eine Familie.
 """
 
 from __future__ import annotations
@@ -54,6 +65,7 @@ from typing import Optional
 from rdflib import Literal, URIRef, RDF, XSD
 
 from knowledge_hub import bestandsgraph as bg
+from knowledge_hub.crosswalks import kf_ssrq
 from knowledge_hub.sources._common import (
     ExportReport, git_commit, now, validate_graph, write_manifest, write_sorted_ntriples,
 )
@@ -65,6 +77,8 @@ HLS = "https://hls-dhs-dss.ch/de/articles/{id}/"
 GND = "https://d-nb.info/gnd/{id}"
 #: The crosswalk of #830; ``None`` builds without it.
 HLS_MAP = Path(__file__).resolve().parents[1] / "crosswalks" / "kf_hls_id_map.json"
+SSRQ_MAP = Path(__file__).resolve().parents[1] / "crosswalks" / "kf_ssrq_register.json"
+SSRQ_REGISTER = "http://ssrq-sds-fds.ch/Register/#{id}"
 _REGISTER_ID = re.compile(r"^(per|loc|org)\d{6}$")
 _DMY = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")
 _YEAR = re.compile(r"^(\d{4})\??$")
@@ -142,7 +156,7 @@ def load_hls_map(path: Path | None) -> dict[str, dict]:
 
 def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool = False,
            shacl: bool = False, commit: Optional[str] = None,
-           hls_map: Path | None = HLS_MAP) -> ExportReport:
+           hls_map: Path | None = HLS_MAP, ssrq_map: Path | None = SSRQ_MAP) -> ExportReport:
     t0 = time.monotonic()
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
@@ -153,8 +167,10 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool =
     counts = {"documents": 0, "persons": 0, "places": 0, "groups": 0,
               "mentions_person": 0, "mentions_place": 0, "mentions_group": 0,
               "names_orig": 0, "names_norm": 0, "memberships": 0, "occupations": 0,
-              "births": 0, "deaths": 0, "persons_hls_same_as": 0, "persons_hls_candidate": 0}
+              "births": 0, "deaths": 0, "persons_hls_same_as": 0, "persons_hls_candidate": 0,
+              "persons_ssrq_same_as": 0, "groups_ssrq_same_as": 0}
     crosswalk = load_hls_map(hls_map)
+    register = kf_ssrq.load_map(ssrq_map)
     held: dict = {"dangling_refs": 0, "editorial_refs": 0, "editorial_by_prefix": {},
                   "undated_documents": 0, "missing_families": 0, "unparsed_spans": 0}
 
@@ -172,10 +188,13 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool =
         o = orgs.get(oid)
         if o is None:
             return None
+        in_register = oid in register["families"]
         u = b.group(oid, (o["name"] or oid).strip(), group_type=(o["desc_de"] or "").strip() or None,
-                    identifier=("kf", oid))
+                    identifier=("kf", oid),
+                    same_as=[SSRQ_REGISTER.format(id=oid)] if in_register else [])
         group_uri[oid] = u
         counts["groups"] += 1
+        counts["groups_ssrq_same_as"] += in_register
         return u
 
     def person_node(pid: str) -> Optional[URIRef]:
@@ -188,10 +207,13 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool =
         cw = crosswalk.get(pid)
         hls = str(cw["hls_id"]).zfill(6) if cw else None
         high = bool(cw) and cw["confidence"] == "high"
+        in_register = pid in register["persons"]
         u = b.person(pid, label, identifier=("kf", pid),
-                     same_as=[HLS.format(id=hls)] if high else [])
+                     same_as=([HLS.format(id=hls)] if high else [])
+                     + ([SSRQ_REGISTER.format(id=pid)] if in_register else []))
         person_uri[pid] = u
         counts["persons"] += 1
+        counts["persons_ssrq_same_as"] += in_register
         if high:
             counts["persons_hls_same_as"] += 1
         elif cw:
@@ -202,8 +224,8 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None, validate: bool =
         std = " ".join(x for x in (p["forename"], p["surname"]) if x).strip()
         if std and std != label:
             b.name(u, std, kind="std", key=f"{pid}-std")
-        if p["org_ref"]:
-            fam = group_node(p["org_ref"].strip())
+        for oid in (p["org_ref"] or "").split():
+            fam = group_node(oid)
             if fam is not None:
                 b.membership(u, fam, "Familie"); counts["memberships"] += 1
             else:
@@ -306,9 +328,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--hls-map", type=Path, default=HLS_MAP,
                     help="crosswalk KF person → HLS (#830); default the committed one")
     ap.add_argument("--no-hls-map", action="store_true", help="build without the crosswalk")
+    ap.add_argument("--ssrq-map", type=Path, default=SSRQ_MAP,
+                    help="KF ids that are the SSRQ register's (crosswalks/kf_ssrq.py); default the committed one")
+    ap.add_argument("--no-ssrq-map", action="store_true", help="build without the SSRQ register links")
     args = ap.parse_args(argv)
     rep = export(args.db, args.out, limit=args.limit, validate=args.validate, shacl=args.shacl,
-                 commit=args.commit, hls_map=None if args.no_hls_map else args.hls_map)
+                 commit=args.commit, hls_map=None if args.no_hls_map else args.hls_map,
+                 ssrq_map=None if args.no_ssrq_map else args.ssrq_map)
     print(rep.render())
     return 0 if (not args.validate or rep.validation.get("ok")) else 1
 
