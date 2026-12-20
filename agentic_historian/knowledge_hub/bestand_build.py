@@ -121,6 +121,13 @@ SOURCES: tuple[Source, ...] = (
     Source("zh_rat", "zh_rat",
            (("--tsv", "KG_ZH_RAT_TSV", "{db_dir}/zhrat/zh_rat.tsv", True),
             ("--qsg-tei", "KG_QSG_RATSLISTEN_TEI", "{db_dir}/qsg/QSG_NF_II_2_B.xml", False)), "Listen"),
+    # Die neu gelesenen Editionen über vernetzte-vormoderne (Plan docs/KG_EDITIONEN_PLAN.md):
+    # gemeinsamer Kern sources/_editionen.py, Eingabe = vv data/norm/<quelle> + mentions.json.
+    # Zuerst die QSG (Register und Stücke der freien Bände, Bestand «qsgreg»), mit der
+    # Register-URI als Brücke zu den Ratslisten. Abbildung in sources/qsg_register.md.
+    Source("qsg_register", "qsg_register",
+           (("--norm", "KG_VV_QSG", "{db_dir}/vv/qsg", True),
+            ("--mentions", "KG_VV_MENTIONS", "{db_dir}/vv/mentions.json", False)), "Editionen"),
 )
 
 @dataclass(frozen=True)
