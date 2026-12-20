@@ -625,12 +625,12 @@ def assemble(rows: list[Row], links: list[Link], register: list[dict],
 
 
 def export(tei_path: str, out: Path, *, register_path: Path = REGISTER, validate: bool = False,
-           shacl: bool = False) -> ExportReport:
+           shacl: bool = False, commit: Optional[str] = None) -> ExportReport:
     t0 = time.monotonic()
     tei = _get(tei_path).decode("utf-8") if tei_path.startswith("http") else Path(tei_path).read_text(encoding="utf-8")
     snap = json.loads(register_path.read_text(encoding="utf-8"))
     rep = ExportReport(source="qsg-ratslisten", built_at=now(), db=tei_path, destination=str(out),
-                       commit=git_commit())
+                       commit=commit or git_commit())
     lines, notes = read_tei(tei)
     rows, dropped = parse(lines)
     links, probe = link(rows, snap["persons"])
@@ -662,6 +662,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="nur die Momentaufnahme des Registers neu holen und schreiben")
     ap.add_argument("--validate", action="store_true")
     ap.add_argument("--shacl", action="store_true")
+    ap.add_argument("--commit", default=None, help="Commit, den der nächtliche Bau mitgibt")
     args = ap.parse_args(argv)
     if args.fetch_register:
         tei = _get(args.tei).decode("utf-8") if args.tei.startswith("http") else Path(args.tei).read_text(encoding="utf-8")
@@ -672,7 +673,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"{len(persons)} Registerpersonen → {args.fetch_register}")
         return 0
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    rep = export(args.tei, args.out, register_path=args.register, validate=args.validate, shacl=args.shacl)
+    rep = export(args.tei, args.out, register_path=args.register, validate=args.validate, shacl=args.shacl,
+                 commit=args.commit)
     print(rep.render())
     return 0 if (not args.validate or rep.validation.get("ok")) else 1
 
