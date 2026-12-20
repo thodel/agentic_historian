@@ -79,10 +79,12 @@ GUILDS = {1: "Saffran", 2: "Meise", 3: "Schmiden", 4: "Weggen", 5: "Gerwe", 6: "
           7: "Schuhmacher", 8: "Zimmerleute", 9: "Schneider", 10: "Schiffleute",
           11: "Kämbel", 12: "Waag"}
 #: Zunftüberschriften des hörnenen Rats (S. 312–315) → Zunftnummer (0 = Constaffel).
+#: Gesellschaften der Handwerke stehen für ihre Zunft: die Metzger beim Widder, die
+#: Grempler beim Kämbel (so auch Schnyders Register, Staatsarchiv Zürich, Ratseinsitze).
 GUILD_HEADS = {"safrat": 1, "safran": 1, "winlut": 2, "schmid": 3, "pfister": 4, "gerwer": 5,
-               "widder": 6, "schuchmacher": 7, "zimberlut": 8, "zimmerlut": 8, "schnider": 9,
-               "schifflut": 10, "schiflut": 10, "kembel": 11, "kambel": 11, "weber": 12, "waag": 12,
-               "constafel": 0}
+               "widder": 6, "metzger": 6, "schuchmacher": 7, "schumacher": 7, "zimberlut": 8,
+               "zimmerlut": 8, "schnider": 9, "schnyder": 9, "schifflut": 10, "schiflut": 10,
+               "kembel": 11, "kambel": 11, "grempler": 11, "weber": 12, "waag": 12, "constafel": 0}
 
 SECTION = re.compile(r"^(\d{4})\.?\s*(Natales|Nates|Baptistales)\s*:", re.I)
 HOERNEN = re.compile(r"^(\d{4})\.\s*April.*hörnenen Rats", re.I)
@@ -221,15 +223,28 @@ def parse(lines) -> tuple[list[Row], Counter]:
 
     for year, half, sec in _sections(lines):
         if half == "hoernen":
-            guild_no, sub = None, None
-            for p, text, notes in sec:
+            guild_no, prev_guild, sub, seen = None, None, None, set()
+            for i, (p, text, notes) in enumerate(sec):
                 if SKIP.match(text):
                     continue
-                if text.endswith(".") and fold(text.rstrip(".")).strip() in GUILD_HEADS:
-                    guild_no, sub = GUILD_HEADS[fold(text.rstrip(".")).strip()], None
+                # Zunftüberschrift: mit Punkt («Metzger.»), oder ohne, wenn gleich ein
+                # Block folgt («Schůmacher» / «Die vier des kleinen raͧts:»). «Wēber»
+                # ohne Punkt und ohne Block ist ein Name (bei den Pfistern).
+                head = fold(text.rstrip(".")).strip()
+                follows = i + 1 < len(sec) and bool(SUB.match(sec[i + 1][1]))
+                if head in GUILD_HEADS and (text.endswith(".") or follows):
+                    prev_guild, guild_no, sub, seen = guild_no, GUILD_HEADS[head], None, set()
                     continue
                 if SUB.match(text) or text.endswith(":") and re.search(r"gesetzt", text):
                     sub = "zugesetzt" if re.search(r"gesetzt", text) else "kleiner_rat"
+                    # Derselbe Block ein zweites Mal unter einer Überschrift: zweispaltiger
+                    # Druck (S. 312, Constaffel neben Saffran), er gehört zur Nachbarspalte;
+                    # die nächste Wiederholung führt zurück. Es zählen nur die Blöcke der
+                    # Liste («Die vier zůgesetzten:»), nicht «Us dem grosen rāt zūgesetzt:».
+                    if SUB.match(text):
+                        if sub in seen and prev_guild is not None:
+                            guild_no, prev_guild, seen = prev_guild, guild_no, set()
+                        seen.add(sub)
                     continue
                 if text.startswith("<"):            # ‹…›: gestrichen oder nachgetragen (Textkritik)
                     dropped["hörnener Rat: ‹…› gestrichen/nachgetragen"] += 1

@@ -40,16 +40,16 @@ je Halbjahr einen Sitz: bei Doppelbelegung behält nur der Eintrag den Link, des
 der Registerkopf nennt. Was nicht verknüpft wird, wird eine **Person nur aus der Liste**
 (gleicher Name in derselben Liste = dieselbe Person, ohne `sameAs`).
 
-## Gemessen (20.12.2026, `--validate --shacl`: VALIDE, 21 743 Tripel)
+## Gemessen (20.12.2026, `--validate --shacl`: VALIDE, 21 595 Tripel)
 
 | | |
 |---|---|
 | Abschnitte (Halbjahre + hörnener Rat) | 39 |
-| Einträge | 1 072 (Bürgermeister 38, Räte 460, Zunftmeister 455, hörnener Rat 119) |
+| Einträge | 1 068 (Bürgermeister 38, Räte 460, Zunftmeister 455, hörnener Rat 115) |
 | Zeilen ohne Eintrag | 14 (Kommentar des Schreibers 7; im hörnenen Rat Kommentar 4 und ‹…› 3 — gestrichene oder nachgetragene Namen, Textkritik «Gestrichen.», «Später zwischen die Zeilen geflickt») |
 | verknüpft | **815 (76 %)** auf 143 der 171 Registerpersonen |
-| nicht verknüpft | kein Kandidat 228, nur Familienname/Initiale 17, zwei Sitze 8, mehrdeutig 4 |
-| Personen nur aus der Liste | 108 |
+| nicht verknüpft | kein Kandidat 226, nur Familienname/Initiale 15, zwei Sitze 8, mehrdeutig 4 |
+| Personen nur aus der Liste | 104 |
 | **Probe** Zunft der Liste = Zunft im Registerkopf | **217 von 217** |
 | Personen mit HLS-Artikel (über das Register) | 11, mit 139 Amtszeiten; dazu Wikidata 11, GND 8 |
 
@@ -64,6 +64,26 @@ Zunftmeister», Göldli «1483 teilweise und 1485 endgültig» verdrängt. Heinr
 (HLS 018071): Liste Ratsherr 1473–75, Bürgermeister 1476–82, 1483 (Baptistal), 1485, sonst
 Ratsherr bis 1491 — HLS «1476-82 und 1485 Bürgermeister; 1483 … verdrängt», Ratsherr
 1461-75, 1483, 1484, 1486-1514. Deckt sich; die Liste gibt es halbjahrgenau und mit Seite.
+
+**Gegenprobe mit Schnyders Register** (Staatsarchiv Zürich, «Zürcher Rat 1225 bis 1798»,
+Excel nach Werner Schnyder, *Die Zürcher Ratslisten 1225–1798*, 1962; 20.12.2026). Je
+Eintrag der Liste: Sitze im selben Halbjahr und Jahr, Familienname ähnlich, Vorname gleich.
+985 der 1 068 Einträge treffen genau eine Person Schnyders, 20 mehrere, 63 keine. Die
+Rollen decken sich (Zunftmeister 433, Ratsherr 392, Bürgermeister 37 …). Die Zünfte
+deckten sich überall ausser im hörnenen Rat, und dort lag der Fehler im Adapter, nicht
+in der Tabelle (behoben 20.12.2026):
+
+- Die Überschriften «Metzger.», «Grempler.», «Schnyder.» und «Schůmacher» (ohne Punkt)
+  wurden nicht erkannt; die Namen darunter fielen in die Zunft davor, und die
+  Überschriften selbst wurden zu vier Scheinpersonen. Die Metzger gehören zum Widder, die
+  Grempler zum Kämbel.
+- S. 312 ist zweispaltig gedruckt, Constaffel neben Saffran: der zweite Block «Vier des
+  kleynen raͧts» (Hauptmann, Röist, Swend, Murer) und der erste «Die vier zůgesetzten»
+  (Thy, Schriber zum Truben) sind die der Constaffel. Regel: derselbe Block ein zweites Mal
+  unter einer Überschrift gehört zur Nachbarspalte.
+
+Danach weichen nur noch Handwerks- statt Zunftnamen ab (Pfister = Weggen, Metzger =
+Widder, Weber = Waag, Weinleute = Meise).
 
 ## Was ein Adapter für eine weitere Liste braucht
 
@@ -80,7 +100,7 @@ Ratsherr bis 1491 — HLS «1476-82 und 1485 Bürgermeister; 1483 … verdrängt
 2. ~~Nächtlicher Bau~~ — entschieden 20.12.2026: drin, als Quelle `qsg_ratslisten` in
    `bestand_build.SOURCES`; die TEI liegt auf idhefix unter
    `/home/tobias/mcp/data/qsg/QSG_NF_II_2_B.xml` (oder `KG_QSG_RATSLISTEN_TEI`).
-3. **Personen nur aus der Liste** (108) bleiben ohne Gleichsetzung. Der nächste Schritt
+3. **Personen nur aus der Liste** (104) bleiben ohne Gleichsetzung. Der nächste Schritt
    wäre das ganze gemeinsame Register der QSG (36 981 Einträge, 2 803 mit HLS) und das
    SSRQ-Register (Zürich) als weitere Kandidaten — mit eigenem Beleg, nicht über den Namen.
 4. Die Registerlinks auf `ssrq_print` (`person061306`) sind nicht die SSRQ-Register-URIs
