@@ -110,6 +110,11 @@ SOURCES: tuple[Source, ...] = (
     # Der nächste nach dem HLS (Entscheid 20.12.2026): das HBLS, mit den
     # «sicheren» Links ins HLS als Brücke; Abbildung in sources/hbls.md.
     _db("hbls", "HBLS", "KG_HBLS_DB"),
+    # Die erste Liste als Eingang (Entscheid 20.12.2026): die Zürcher Ratslisten
+    # 1473–1491 aus QSG NF II/2 (Bestand «qsg»); TEI der Neulesung als Datei,
+    # das Register des Stücks liegt im Repo. Abbildung in sources/qsg_ratslisten.md.
+    Source("qsg_ratslisten", "qsg_ratslisten",
+           (("--tei", "KG_QSG_RATSLISTEN_TEI", "{db_dir}/qsg/QSG_NF_II_2_B.xml", True),), "Listen"),
 )
 
 @dataclass(frozen=True)
