@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 PKG = Path(__file__).resolve().parents[1]
 REPO = PKG.parent
 if str(PKG) not in sys.path:
@@ -478,3 +480,34 @@ def test_the_podman_unit_serves_on_loopback_and_keeps_the_token_off_the_command_
     assert '-a "$${QLEVER_ACCESS_TOKEN}"' in exec_start
     assert "${QLEVER_ACCESS_TOKEN}" not in exec_start.replace("$${QLEVER_ACCESS_TOKEN}", "")
     assert "WantedBy=default.target" in unit
+
+
+# ── die echten Exporter nehmen, was der Bau ihnen gibt ───────────────────────
+
+@pytest.mark.parametrize("src", bb.SOURCES, ids=lambda s: s.name)
+def test_jeder_exporter_kennt_die_argumente_des_baus(src):
+    """Die Tests oben laufen mit einem FakeRunner, der jede Kommandozeile
+    annimmt. Am 20.12.2026 scheiterte so der erste echte Bau mit den
+    Ratslisten an «unrecognized arguments: --commit». Hier liest der echte
+    Parser jedes Exporters die Argumente, die der Bau ihm übergibt."""
+    import importlib
+    import argparse
+    mod = importlib.import_module(f"knowledge_hub.sources.{src.module}")
+    seen = {}
+
+    def stop(self, args=None, namespace=None):
+        seen["parser"] = self
+        raise SystemExit(0)
+
+    real = argparse.ArgumentParser.parse_args
+    argparse.ArgumentParser.parse_args = stop
+    try:
+        with pytest.raises(SystemExit):
+            mod.main([])
+    finally:
+        argparse.ArgumentParser.parse_args = real
+    argv = []
+    for flag, _var, _default, _required in src.inputs:
+        argv += [flag, "x"]
+    argv += ["--out", "x.nt", "--commit", "abc1234"]
+    real(seen["parser"], argv)        # wirft SystemExit(2) bei einem unbekannten Argument

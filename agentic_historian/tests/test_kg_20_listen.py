@@ -128,6 +128,44 @@ def test_hoernener_rat_nach_zuenften():
     assert by_name(rows, "Ūlrich Widerker")                       # Ū ist ein Grossbuchstabe
 
 
+HOERNEN_312 = [  # S. 312–314, Zeilen wie im Druck; zweispaltig: Constaffel neben Saffran
+    "1489. April—Mai: Liste des hörnenen Rats:", "Constaͧfel.", "Herr Röist",
+    "Safrat.", "Die vier des kleynen raͧts:", "Simon Funck",
+    "Vier des kleynen raͧts:", "Marx Röist",
+    "Die vier zůgesetzten:", "Jacob Thy",
+    "Die vier zůgesetzten:", "Hans Tūger",
+    "Pfister.", "Die vier zůgesetzten:", "Wēber", "Wätlich",
+    "Metzger.", "Us dem grosen rāt zūgesetzt:", "Ruͤdy Jäckli",
+    "Des kleinen raͧts:", "Bernhart Esslinger", "Die zůgesetzten:", "Hans Blaß",
+    "Schůmacher", "Die vier des kleinen raͧts:", "Cůnrat Bachofen",
+    "Schnyder.", "Die vier des kleynen raͧts:", "Jos Ackly",
+    "Grempler.", "Des kleynen raͧts:", "Cünrat Vogel",
+]
+
+
+def test_hoernener_rat_zweispaltig_und_zuenfte_unter_handwerksnamen():
+    """Gegenprobe mit Schnyders Register (Staatsarchiv Zürich, 20.12.2026): Röist und
+    Thy sitzen für die Constaffel, nicht für Saffran; die Metzger gehören zum Widder,
+    die Grempler zum Kämbel. «Wēber» bei den Pfistern ist ein Name, keine Zunft, und
+    keine Überschrift wird zur Person."""
+    rows, _ = Q.parse([(312, t, []) for t in HOERNEN_312])
+    got = {r.name: (r.guild, r.role) for r in rows}
+    assert got == {
+        "Röist": ("Constaffel", "constaffel"),        # «Herr» ist ein Merkmal
+        "Simon Funck": ("Saffran", "kleiner_rat"),
+        "Marx Röist": ("Constaffel", "kleiner_rat"),
+        "Jacob Thy": ("Constaffel", "zugesetzt"),
+        "Hans Tūger": ("Saffran", "zugesetzt"),
+        "Wēber": ("Weggen", "zugesetzt"), "Wätlich": ("Weggen", "zugesetzt"),
+        "Ruͤdy Jäckli": ("Widder", "zugesetzt"),
+        "Bernhart Esslinger": ("Widder", "kleiner_rat"),
+        "Hans Blaß": ("Widder", "zugesetzt"),
+        "Cůnrat Bachofen": ("Schuhmacher", "kleiner_rat"),
+        "Jos Ackly": ("Schneider", "kleiner_rat"),
+        "Cünrat Vogel": ("Kämbel", "kleiner_rat"),
+    }
+
+
 def test_amtszeit_nach_weihnachtsstil_und_der_hoernene_rat():
     rows, _, _ = parsed()
     nat, = by_name(rows, "Johans Waldman", "1473 natales")
