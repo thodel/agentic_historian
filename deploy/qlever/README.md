@@ -127,7 +127,14 @@ end to end against the pinned image (index, serve, `--check`).
    ```
 3. nginx: `nginx-qlever.conf` to `/etc/nginx/snippets/qlever.conf`, one
    `include` line in the `tei.dh.unibe.ch` server block, `nginx -t` before
-   every reload. From outside: the same count at `https://tei.dh.unibe.ch/sparql/`,
+   every reload.
+   With it, `nginx-sparql-zones.conf` to `/etc/nginx/conf.d/sparql-zones.conf`
+   (http context; 20.12.2026): addresses outside `130.92.0.0/16` get 10 queries
+   a minute (burst 10, 2 at a time, else 429), GET only (405), and no `SERVICE`
+   (403) — QLever opens the connection a `SERVICE` clause names, so a stranger
+   could make idhefix call hosts inside the university network. Requests are
+   logged to `/var/log/nginx/sparql.access.log`. Tested with nginx 1.24 on tei
+   in a throwaway instance before going live. From outside: the same count at `https://tei.dh.unibe.ch/sparql/`,
    and `?cmd=clear-cache` answers 403.
 4. The bot asks the endpoint once `KG_SPARQL_ENDPOINT=http://127.0.0.1:7019/`
    is in `/etc/agentic_historian.env` (KG-11, `/sparql`).
