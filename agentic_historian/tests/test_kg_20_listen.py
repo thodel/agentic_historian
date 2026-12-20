@@ -128,6 +128,16 @@ def test_hoernener_rat_nach_zuenften():
     assert by_name(rows, "Ūlrich Widerker")                       # Ū ist ein Grossbuchstabe
 
 
+def test_amtszeit_nach_weihnachtsstil_und_der_hoernene_rat():
+    rows, _, _ = parsed()
+    nat, = by_name(rows, "Johans Waldman", "1473 natales")
+    bap, = by_name(rows, "Johans Waldman", "1485 baptistales")
+    goman, = by_name(rows, "Goman")
+    assert Q.term_days(nat) == ("1472-12-25", "1473-06-24")
+    assert Q.term_days(bap) == ("1485-06-24", "1485-12-25")
+    assert Q.term_days(goman) == ("1489-04-01", "1489-06-24")
+
+
 # ── Verknüpfen ────────────────────────────────────────────────────────────
 
 def linked():
@@ -196,9 +206,12 @@ def test_jede_amtszeit_eine_mitgliedschaft_mit_zeit_und_beleg(tmp_path):
     ms = memberships_of(g, waldmann)
     # 1473 Zunftmeister: Natalrat + Zunft zum Kämbel; 1484 und 1485 Ratsherr ohne Zunft
     assert len(ms) == 4
-    years = sorted(str(y)[:4] for m in ms for y in g.objects(
-        URIRef(str(m) + "/time-span"), CRM["P82a_begin_of_the_begin"]))
-    assert years == ["1473", "1473", "1484", "1485"]
+    spans = sorted((str(next(g.objects(URIRef(str(m) + "/time-span"), CRM["P82a_begin_of_the_begin"]))),
+                    str(next(g.objects(URIRef(str(m) + "/time-span"), CRM["P82b_end_of_the_end"]))))
+                   for m in ms)
+    # Weihnachtsstil: Natalrat «1473» ab Weihnachten 1472; Baptistalrat ab Johannis
+    assert spans == [("1472-12-25", "1473-06-24"), ("1472-12-25", "1473-06-24"),
+                     ("1483-12-25", "1484-06-24"), ("1485-06-24", "1485-12-25")]
     notes = " ".join(str(n) for m in ms for n in g.objects(m, CRM["P3_has_note"]))
     assert "«Johans Waldman», 1473 Natalhalbjahr, S. 293" in notes
     assert "Textkritik: Später zwischen die Zeilen geflickt." in notes                # die Anmerkung der Edition reist mit
@@ -227,3 +240,13 @@ def test_membership_ohne_schluessel_behaelt_die_alte_uri():
     p, grp = b.person("a", "A"), b.group("g", "G")
     assert str(b.membership(p, grp, "Rat")).endswith("/t/membership/rat/a--g")
     assert str(b.membership(p, grp, "Rat", key="1473 Natales")).endswith("/t/membership/rat/a--g/1473-natales")
+
+
+def test_timespan_nimmt_jahre_und_tage():
+    b = bg.Build(bg.Dataset("t", "T", "1"))
+    p = b.person("a", "A")
+    year = b.timespan(p, 1473, None)
+    assert {str(o) for o in b.g.objects(year, None) if str(o)[:1].isdigit()} == {"1473-01-01", "1473-12-31"}
+    q = b.person("b", "B")
+    day = b.timespan(q, "1472-12-25", "1473-06-24")
+    assert {str(o) for o in b.g.objects(day, None) if str(o)[:1].isdigit()} == {"1472-12-25", "1473-06-24"}

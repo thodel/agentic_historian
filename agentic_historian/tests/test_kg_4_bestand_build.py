@@ -31,6 +31,8 @@ def _dbs(tmp_path: Path, names=("dodis", "kf", "mls", "sikart", "bullinger", "es
     d.mkdir()
     for n in names:
         (d / f"{n}.db").write_bytes(b"SQLite " + n.encode())
+    (d / "qsg").mkdir()
+    (d / "qsg" / "QSG_NF_II_2_B.xml").write_text("<TEI/>", encoding="utf-8")
     return d
 
 
@@ -78,7 +80,7 @@ class FakeRunner:
 def test_the_plan_names_every_holding_and_what_is_missing(tmp_path):
     env = {"KG_SOURCE_DB_DIR": str(_dbs(tmp_path, names=("dodis", "kf")))}
     planned = {p.name: p for p in bb.plan(env)}
-    assert list(planned) == ["dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher", "hls", "hbls"]
+    assert list(planned) == ["dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher", "hls", "hbls", "qsg_ratslisten"]
     assert planned["dodis"].runnable and planned["dodis"].argv[0] == "--db"
     assert planned["ssrq"].missing == ["KG_SSRQ_REGISTER not set"]
     assert any("mls.db missing" in m for m in planned["mls"].missing)
@@ -106,12 +108,12 @@ def test_a_build_runs_each_exporter_and_swaps_the_parts_in(tmp_path):
     out = tmp_path / "kg"
     m = bb.build(out, env=env, commit="abc1234", runner=run, python="py")
     assert m["status"] == "built"
-    assert len(run.calls) == 9
+    assert len(run.calls) == 10
     assert run.calls[0][:3] == ["py", "-m", "knowledge_hub.sources.dodis"]
     assert run.calls[0][-2:] == ["--commit", "abc1234"]
     assert sorted(p.name for p in (out / "parts").glob("*.nt")) == sorted(
-        f"{s}.nt" for s in ("dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher", "hls", "hbls"))
-    assert m["triples"] == 30 + 5 + 7 * 10
+        f"{s}.nt" for s in ("dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher", "hls", "hbls", "qsg_ratslisten"))
+    assert m["triples"] == 30 + 5 + 8 * 10
     kf = next(r for r in m["sources"] if r["source"] == "kf")
     assert kf["withheld"] == {"dangling": 2}
     assert not (out / "parts.new").exists()
@@ -131,7 +133,7 @@ def test_unchanged_inputs_build_nothing_and_a_changed_one_rebuilds(tmp_path):
     os.utime(db, ns=(db.stat().st_atime_ns, db.stat().st_mtime_ns + 10**9))
     third = FakeRunner()
     assert bb.build(out, env=env, commit="def", runner=third)["status"] == "built"
-    assert len(third.calls) == 9
+    assert len(third.calls) == 10
     assert bb.build(out, env=env, commit="def", runner=FakeRunner(), force=True)["status"] == "built"
 
 
@@ -192,9 +194,9 @@ def test_the_check_compares_the_served_count_with_the_build(tmp_path):
     out = tmp_path / "kg"
     assert bb.check_endpoint(out, "http://x/", count=lambda e: 1)[0] is False   # nothing built
     bb.build(out, env=_env(tmp_path), commit="abc", runner=FakeRunner())
-    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 90)
-    assert ok and "90" in msg
-    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 89)
+    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 100)
+    assert ok and "100" in msg
+    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 99)
     assert not ok and "stale" in msg
 
     def down(e):
@@ -263,7 +265,7 @@ def test_the_layer_is_built_after_the_holdings_from_their_staged_parts(tmp_path)
     run = FakeRunner(triples={"humanlineage": 4})
     out = tmp_path / "kg"
     m = bb.build(out, env=_env(tmp_path, KG_HUMANLINEAGE="1"), commit="abc", runner=run, python="py")
-    assert m["status"] == "built" and len(run.calls) == 10
+    assert m["status"] == "built" and len(run.calls) == 11
     hl = run.calls[-1]
     assert hl[:3] == ["py", "-m", "knowledge_hub.sources.humanlineage"]
     read = [Path(p).name for p in hl[hl.index("--graph") + 1:hl.index("--out")]]
@@ -273,7 +275,7 @@ def test_the_layer_is_built_after_the_holdings_from_their_staged_parts(tmp_path)
     assert not (out / "parts" / "kf.nt.graph").exists()            # holdings: default graph
     row = next(r for r in m["sources"] if r["source"] == "humanlineage")
     assert (row["status"], row["triples"], row["licence"]) == ("built", 4, "CC BY-SA 4.0")
-    assert m["triples"] == 9 * 10 + 4
+    assert m["triples"] == 10 * 10 + 4
     assert m["graphs"][HL_GRAPH]["licence_uri"] == "https://creativecommons.org/licenses/by-sa/4.0/"
     assert "Human Lineage" in m["graphs"][HL_GRAPH]["attribution"]
     assert "humanlineage" not in m and "licence open" not in json.dumps(m)
@@ -311,7 +313,7 @@ def test_a_build_without_the_switch_says_the_layer_is_off_and_why(tmp_path):
     row = next(r for r in m["sources"] if r["source"] == "humanlineage")
     assert row["status"] == "off" and "withdrawn" in row["reason"]
     assert "KG_HUMANLINEAGE=1 builds it" in row["reason"]
-    assert HL_GRAPH not in m["graphs"] and m["triples"] == 90
+    assert HL_GRAPH not in m["graphs"] and m["triples"] == 100
     assert "humanlineage off: dataset withdrawn" in bb.render(m)
 
 
@@ -327,7 +329,7 @@ def test_switching_off_drops_a_previously_built_layer_rather_than_keeping_it(tmp
     assert m["status"] == "built"        # the fingerprint changed: the layer set did
     assert not (out / "parts" / "humanlineage.nt").exists()
     assert not (out / "parts" / "humanlineage.nt.graph").exists()
-    assert HL_GRAPH not in m["graphs"] and m["triples"] == 90
+    assert HL_GRAPH not in m["graphs"] and m["triples"] == 100
 
 
 def test_a_failed_layer_keeps_its_previous_build_and_never_holds_the_holdings_back(tmp_path):
@@ -336,7 +338,7 @@ def test_a_failed_layer_keeps_its_previous_build_and_never_holds_the_holdings_ba
     m = bb.build(out, env=env, commit="a", runner=FakeRunner(fail={"humanlineage"}))
     row = next(r for r in m["sources"] if r["source"] == "humanlineage")
     assert m["status"] == "built" and row["status"] == "failed" and "absent" in row["reason"]
-    assert not (out / "parts" / "humanlineage.nt").exists() and m["triples"] == 90
+    assert not (out / "parts" / "humanlineage.nt").exists() and m["triples"] == 100
     assert HL_GRAPH not in m["graphs"]
 
     bb.build(out, env=env, commit="b", runner=FakeRunner(triples={"humanlineage": 6}))
@@ -346,7 +348,7 @@ def test_a_failed_layer_keeps_its_previous_build_and_never_holds_the_holdings_ba
     assert m["status"] == "built" and row["status"] == "kept" and row["triples"] == 6
     assert (out / "parts" / "humanlineage.nt").read_text(encoding="utf-8") == served
     assert (out / "parts" / "humanlineage.nt.graph").read_text().strip() == HL_GRAPH
-    assert m["triples"] == 8 * 10 + 12 + 6 and HL_GRAPH in m["graphs"]
+    assert m["triples"] == 9 * 10 + 12 + 6 and HL_GRAPH in m["graphs"]
     assert "kept" in bb.render(m)
 
 
@@ -361,10 +363,10 @@ def test_the_check_wants_the_layer_in_its_own_graph(tmp_path):
     out = tmp_path / "kg"
     bb.build(out, env=_env(tmp_path, KG_HUMANLINEAGE="1"), commit="a",
              runner=FakeRunner(triples={"humanlineage": 4}))
-    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 94, count_graph=lambda e, g: 4)
+    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 104, count_graph=lambda e, g: 4)
     assert ok, msg
     # indexed into the default graph: the total matches, the graph is empty
-    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 94, count_graph=lambda e, g: 0)
+    ok, msg = bb.check_endpoint(out, "http://x/", count=lambda e: 104, count_graph=lambda e, g: 0)
     assert not ok and HL_GRAPH in msg and "own graph" in msg
 
 

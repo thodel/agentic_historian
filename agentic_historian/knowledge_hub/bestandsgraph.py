@@ -229,16 +229,24 @@ class Build:
         self.g.add((u, CRM["P2_has_type"], self.type_(kind, "name-type")))
         return u
 
-    def timespan(self, subject: URIRef, begin: Optional[int], end: Optional[int]) -> URIRef:
+    def timespan(self, subject: URIRef, begin: Optional[int | str], end: Optional[int | str]) -> URIRef:
+        """Jahre (1473 → 1473-01-01 … 1473-12-31) oder Tage als ISO-Text
+        («1472-12-25»): ein Natalrat «1473» beginnt nach Weihnachtsstil an
+        Weihnachten 1472, und ein Jahr wäre dort falsch."""
         u = URIRef(str(subject) + "/time-span")
         self.g.add((subject, CRM["P4_has_time-span"], u))
         self.g.add((u, RDF.type, CRM["E52_Time-Span"]))
+
+        def day(v, first: bool) -> str:
+            if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                return v
+            return f"{int(v):04d}-01-01" if first else f"{int(v):04d}-12-31"
+
         if begin is not None:
-            self.g.add((u, CRM["P82a_begin_of_the_begin"], Literal(f"{int(begin):04d}-01-01", datatype=XSD.date)))
-        if end is not None:
-            self.g.add((u, CRM["P82b_end_of_the_end"], Literal(f"{int(end):04d}-12-31", datatype=XSD.date)))
-        elif begin is not None:
-            self.g.add((u, CRM["P82b_end_of_the_end"], Literal(f"{int(begin):04d}-12-31", datatype=XSD.date)))
+            self.g.add((u, CRM["P82a_begin_of_the_begin"], Literal(day(begin, True), datatype=XSD.date)))
+        if end is not None or begin is not None:
+            self.g.add((u, CRM["P82b_end_of_the_end"],
+                        Literal(day(end if end is not None else begin, False), datatype=XSD.date)))
         return u
 
     def note(self, subject: URIRef, text: str) -> None:

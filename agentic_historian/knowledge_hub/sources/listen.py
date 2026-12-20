@@ -66,8 +66,8 @@ class ListEntry:
     role: str                            # «Zunftmeister», «Bürgermeister»
     name: str                            # wie gedruckt
     person: Optional[str] = None         # Schlüssel einer ListPerson
-    begin: Optional[int] = None
-    end: Optional[int] = None
+    begin: Optional[int | str] = None     # Jahr oder Tag («1472-12-25»)
+    end: Optional[int | str] = None
     page: Optional[int] = None
     subgroup: Optional[str] = None       # zweite Gruppe derselben Amtszeit (die Zunft)
     flags: tuple[str, ...] = ()

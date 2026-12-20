@@ -33,10 +33,10 @@ nennt, muss sie die Zunft des Zunftmeister-Eintrags sein (``probe_guild``).
 
 **Graph.** Gruppen: Kleiner Rat, darin Natal- und Baptistalrat, der hörnene Rat 1489,
 die Constaffel und die zwölf Zünfte. Jeder Eintrag eine Mitgliedschaft je Amtszeit
-(``listen.add_list``), der Zunftmeister dazu in seiner Zunft. Zeit = das Jahr der
-Liste; das Halbjahr steht in der Notiz (Beginn des Natalrats nach Weihnachtsstil ist
-nicht aufgelöst). Anmerkungen der Edition zum Eintrag (Laufbahn) stehen an der
-Mitgliedschaft. ‹…› sind gestrichene oder nachgetragene Namen: sie gehen nicht ein.
+(``listen.add_list``), der Zunftmeister dazu in seiner Zunft. Zeit = die Amtszeit nach
+Weihnachtsstil (``term_days``): Natalrat «1473» = 25.12.1472–24.06.1473, Baptistalrat
+= 24.06.–25.12., der hörnene Rat 01.04.–24.06.1489. Anmerkungen der Edition zum Eintrag
+(Laufbahn) stehen an der Mitgliedschaft. ‹…› sind gestrichene oder nachgetragene Namen: sie gehen nicht ein.
 """
 
 from __future__ import annotations
@@ -527,6 +527,23 @@ HALF_LABEL = {"natales": "Natalhalbjahr", "baptistales": "Baptistalhalbjahr", "h
 SAME_AS = ("hls-dhs-dss.ch/de/articles/", "www.wikidata.org/entity/", "d-nb.info/gnd/")
 
 
+#: Der hörnene Rat: Liste «1489. April—Mai», abgelöst von der wiederhergestellten
+#: Regierung an Johannis 1489 (Baptistales).
+HOERNEN_DAYS = ("1489-04-01", "1489-06-24")
+
+
+def term_days(row: Row) -> tuple[str, str]:
+    """Die Amtszeit nach Weihnachtsstil (Entscheid 20.12.2026): der Natalrat «Y»
+    sitzt von Weihnachten Y−1 bis Johannis Y, der Baptistalrat von Johannis bis
+    Weihnachten Y. Die Grenztage stehen in beiden Hälften: Begin of the begin
+    und End of the end sind die äussersten Grenzen."""
+    if row.half == "natales":
+        return f"{row.year - 1:04d}-12-25", f"{row.year:04d}-06-24"
+    if row.half == "baptistales":
+        return f"{row.year:04d}-06-24", f"{row.year:04d}-12-25"
+    return HOERNEN_DAYS
+
+
 def groups() -> dict[str, listen.ListGroup]:
     gs = [listen.ListGroup("zh-kleiner-rat", "Kleiner Rat der Stadt Zürich", "Rat"),
           listen.ListGroup("zh-natalrat", "Natalrat (Zürich)", "Rat", part_of="zh-kleiner-rat"),
@@ -598,7 +615,7 @@ def assemble(rows: list[Row], links: list[Link], register: list[dict],
               for n in row.notes if n in notes]
         entries.append(listen.ListEntry(
             section=f"{row.year} {HALF_LABEL[row.half]}", group=HALF_GROUP[row.half], role=ROLE[row.role],
-            name=row.name, person=pkey, begin=row.year, end=row.year, page=row.page,
+            name=row.name, person=pkey, begin=term_days(row)[0], end=term_days(row)[1], page=row.page,
             subgroup=guild_group(row.guild) if row.role != "buergermeister" else None,
             flags=flags, note=" | ".join(ed) or None))
     for p in persons.values():

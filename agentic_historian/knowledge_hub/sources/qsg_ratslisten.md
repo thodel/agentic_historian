@@ -22,7 +22,11 @@ Bestandsgraphen, und wie kommen die Namen auf Personen, ohne zu raten?
 | Anmerkung der Edition zum Eintrag (Laufbahn: «1444—1487 im Natalrat») | Notiz an der Mitgliedschaft |
 | Gruppen | Kleiner Rat ⊃ Natalrat, Baptistalrat (`P107`); hörnener Rat 1489; Constaffel; 12 Zünfte |
 
-Zeit = das Jahr der Liste; das Halbjahr steht in der Notiz (siehe offene Fragen).
+Zeit = die Amtszeit nach **Weihnachtsstil** (Entscheid 20.12.2026: der Natalrat beginnt an
+Weihnachten): Natalrat «1473» = 25.12.1472–24.06.1473, Baptistalrat «1473» =
+24.06.–25.12.1473, der hörnene Rat 01.04.–24.06.1489 (Liste «April—Mai», abgelöst an
+Johannis). Das ist die Amtszeit nach der Liste: Waldmanns Natalrat 1489 läuft bis
+Johannis, auch wenn er im April gestürzt wurde.
 
 ## Namen → Personen
 
@@ -72,11 +76,10 @@ Ratsherr bis 1491 — HLS «1476-82 und 1485 Bürgermeister; 1483 … verdrängt
 
 ## Offene Fragen
 
-1. **Jahreszählung.** Zürich zählte das Jahr ab Weihnachten: beginnt der Natalrat «1473»
-   an Weihnachten 1472? Bis das geklärt ist, trägt die Mitgliedschaft nur das Jahr der
-   Liste, das Halbjahr steht in der Notiz.
-2. **In den nächtlichen Bau?** Dafür braucht es die TEI auf idhefix (oder einen Abruf zur
-   Bauzeit) und einen Eintrag in `bestand_build.SOURCES` als Bestand «qsg». Noch nicht drin.
+1. ~~Jahreszählung~~ — entschieden 20.12.2026: Natalrat ab Weihnachten (siehe oben).
+2. ~~Nächtlicher Bau~~ — entschieden 20.12.2026: drin, als Quelle `qsg_ratslisten` in
+   `bestand_build.SOURCES`; die TEI liegt auf idhefix unter
+   `/home/tobias/mcp/data/qsg/QSG_NF_II_2_B.xml` (oder `KG_QSG_RATSLISTEN_TEI`).
 3. **Personen nur aus der Liste** (108) bleiben ohne Gleichsetzung. Der nächste Schritt
    wäre das ganze gemeinsame Register der QSG (36 981 Einträge, 2 803 mit HLS) und das
    SSRQ-Register (Zürich) als weitere Kandidaten — mit eigenem Beleg, nicht über den Namen.
