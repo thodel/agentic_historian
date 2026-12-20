@@ -569,6 +569,12 @@ def groups() -> dict[str, listen.ListGroup]:
     return {g.key: g for g in gs}
 
 
+def register_url(key: str) -> str:
+    """Die Adresse eines Eintrags im gemeinsamen Register der Neulesung («g/#pefbe3421»):
+    die Kennung, über die andere Bestände (Schnyders Ratseinsitze) dieselbe Person finden."""
+    return f"{BASE}/g/#{key}"
+
+
 def guild_group(name: Optional[str]) -> Optional[str]:
     if not name:
         return None
@@ -607,7 +613,7 @@ def assemble(rows: list[Row], links: list[Link], register: list[dict],
             if pkey not in persons:
                 persons[pkey] = listen.ListPerson(
                     pkey, r["label"], True,
-                    same_as=sorted(u for u in r["links"] if any(s in u for s in SAME_AS)),
+                    same_as=[register_url(pkey)] + sorted(u for u in r["links"] if any(s in u for s in SAME_AS)),
                     notes=[f"Register der QSG: {h}" for h in r["heads"]]
                     + [f"Verknüpft über das gemeinsame Register der Neulesung (Stufe «{r['cert']}»)"
                        for _ in [1] if r["links"]])

@@ -256,10 +256,13 @@ def test_jede_amtszeit_eine_mitgliedschaft_mit_zeit_und_beleg(tmp_path):
 
 
 def test_verknuepfte_personen_tragen_die_links_des_registers_nur_hls_wikidata_gnd(tmp_path):
+    """Dazu die Adresse des Registereintrags selbst: über sie finden andere Bestände
+    (Schnyders Ratseinsitze, ``zh_rat``) dieselbe Person auch ohne HLS-Artikel."""
     _, g = export(tmp_path)
     waldmann, = g.subjects(OWL["sameAs"], URIRef(HLS_WALDMANN))
     same = {str(o) for o in g.objects(waldmann, OWL["sameAs"])}
-    assert same == {HLS_WALDMANN, "https://www.wikidata.org/entity/Q124408", "https://d-nb.info/gnd/118855344"}
+    assert same == {HLS_WALDMANN, "https://www.wikidata.org/entity/Q124408", "https://d-nb.info/gnd/118855344",
+                    "https://thodel.github.io/qsg_print_pages/g/#pW"}
 
 
 def test_personen_nur_aus_der_liste_bekommen_kein_same_as_und_werder_wird_geteilt(tmp_path):
