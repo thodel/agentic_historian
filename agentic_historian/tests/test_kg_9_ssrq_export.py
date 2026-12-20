@@ -140,3 +140,37 @@ def test_ein_tei_verweis_ohne_registereintrag_haengt(tmp_path):
                                '<text><persName ref="per999999">Niemand</persName></text></TEI>', encoding="utf-8")
     rep = ssrq.export(REGISTER, tei, tmp_path / "x.nt")
     assert rep.counts["documents"] == 1 and rep.withheld["tei_refs_dangling"] == 1 and rep.counts.get("mentions", 0) == 0
+
+
+# ── Weitere Überlieferungen (20.12.2026) ────────────────────────────────────
+
+def test_eine_datei_ohne_text_neben_einem_stueck_ist_eine_ueberlieferung():
+    files = [("SSRQ-SG-III_4-1-1", True), ("SSRQ-SG-III_4-1-2", False), ("SSRQ-SG-III_4-1-3", False),
+             ("SSRQ-SG-III_4-2-2", True), ("SSRQ-SG-III_4-2-1", True),        # zwei Texte: beide bleiben
+             ("SSRQ-SG-III_4-3-1", False),                                      # ohne Geschwister: bleibt
+             ("SSRQ-SG-III_4-4-2", False), ("SSRQ-SG-III_4-4-3", True), ("SSRQ-SG-III_4-4-1", True)]
+    assert ssrq.witnesses(files) == {
+        "SSRQ-SG-III_4-1-2": "SSRQ-SG-III_4-1-1", "SSRQ-SG-III_4-1-3": "SSRQ-SG-III_4-1-1",
+        "SSRQ-SG-III_4-4-2": "SSRQ-SG-III_4-4-1"}
+
+
+def test_eine_ueberlieferung_wird_kein_dokument_ihre_verweise_gehen_ans_stueck(tmp_path):
+    tei = tmp_path / "tei"; tei.mkdir()
+    (tei / "SSRQ-TEST-1-1.xml").write_text(
+        '<TEI><teiHeader><idno>SSRQ-TEST-1-1</idno><origDate when="1400-01-01"/></teiHeader>'
+        '<text><body><placeName ref="loc000101">A</placeName></body></text></TEI>', encoding="utf-8")
+    (tei / "SSRQ-TEST-1-2.xml").write_text(
+        '<TEI><teiHeader><idno>SSRQ-TEST-1-2</idno><origDate when="1400-01-01"/>'
+        '<placeName ref="loc000102">B</placeName></teiHeader><text><back><div/></back></text></TEI>',
+        encoding="utf-8")
+    out = tmp_path / "x.nt"
+    rep = ssrq.export(REGISTER, tei, out)
+    g = Graph().parse(str(out), format="nt")
+    docs = set(g.subjects(RDF.type, registry.CRM["E31_Document"]))
+    assert rep.counts["documents"] == 1 == len(docs) and rep.counts["witnesses"] == 1
+    (doc,) = docs
+    assert str(doc).endswith("/ssrq-test-1-1")
+    mentioned = {str(o).rsplit("/", 1)[-1] for o in g.objects(doc, registry.CRM["P67_refers_to"])}
+    assert {"loc000101", "loc000102"} <= mentioned
+    notes = {str(o) for o in g.objects(doc, registry.CRM["P3_has_note"])}
+    assert "Weitere Überlieferung: SSRQ-TEST-1-2" in notes

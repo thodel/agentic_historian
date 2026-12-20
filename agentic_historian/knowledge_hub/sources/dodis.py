@@ -24,6 +24,17 @@ Wikidata führt die Dodis-Id (P701): ``knowledge_hub/crosswalks/dodis_wikidata.j
 je Person Wikidata, GND, HLS und VIAF als ``owl:sameAs``. Damit erreicht die
 Human-Lineage-Schicht Dodis-Personen. Eine Dodis-Id, die Wikidata zwei Items
 gibt, bekommt nichts. ``--no-wikidata-map`` baut ohne.
+
+**Lebensjahre im Namen.** Der Export schreibt bei 7 113 der 64 352 Personen
+die Lebensjahre mitten in den Namen: «Albert (1890-1969) Pictet», «Raymond
+(1886-) Chauvet», «Renée (-2000) Bordier» — und 2 042-mal ohne schliessende
+Klammer: «Ettore (1915- Tenchio». ``split_life_years`` nimmt sie heraus: der
+Name wird «Ettore Tenchio», die Jahre werden E67 Birth / E69 Death (Jahr). Am
+HLS gemessen (20.12.2026, Personen mit HLS-Kennung): 1 752 von 1 767
+Geburtsjahren und 1 644 von 1 652 Todesjahren stimmen auf ein Jahr — es sind
+Lebensjahre. Die Abweichungen sind falsche Gleichsetzungen in der
+Konkordanz (Hans Holbein d. Ä./d. J.), nicht falsche Jahre. Ein Zusatz ohne
+Jahr bleibt im Namen: «Leopold I. (Belgien)».
 """
 
 from __future__ import annotations
@@ -38,6 +49,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
+
+from rdflib import Literal
 
 from knowledge_hub import bestandsgraph as bg
 from knowledge_hub.sources._common import (
@@ -114,7 +127,8 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None,
     counts = {"documents": 0, "persons": 0, "places": 0, "topics": 0,
               "mentions_person": 0, "authors": 0, "roles": 0,
               "mentions_place": 0, "about": 0, "persons_wikidata": 0, "persons_gnd": 0,
-              "persons_hls": 0, "persons_viaf": 0}
+              "persons_hls": 0, "persons_viaf": 0, "births": 0, "deaths": 0,
+              "life_years_unclear": 0}
     crosswalk = load_wikidata_map(wikidata_map)
     held = {"dangling_persons": 0, "dangling_places": 0, "dangling_topics": 0,
             "unknown_roles": 0, "undated_documents": 0}
@@ -152,10 +166,22 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None,
         p = persons.get(pid)
         if p is None:
             return None
-        label = (p["name"] or " ".join(x for x in (p["first_name"], p["last_name"]) if x) or f"P{pid}").strip()
+        raw = (p["name"] or " ".join(x for x in (p["first_name"], p["last_name"]) if x) or f"P{pid}").strip()
+        label, born, died, unclear = split_life_years(raw)
         ids = crosswalk.get(str(pid), {})
         same = [f"https://dodis.ch/P{pid}"] + [SAME_AS[k].format(ids[k]) for k in SAME_AS if ids.get(k)]
         u = b.person(pid, label, same_as=same)
+        if unclear:
+            # Das Jahr ist weder als Geburt noch als Tod ausgewiesen: es bleibt
+            # sichtbar, in der Schreibung der Quelle, aber nicht als Ereignis.
+            b.g.add((u, bg.CRM["P3_has_note"], Literal(f"Name in Dodis: {raw}")))
+            counts["life_years_unclear"] += 1
+        if born:
+            b.birth(u, when=born)
+            counts["births"] += 1
+        if died:
+            b.death(u, when=died)
+            counts["deaths"] += 1
         person_uri[pid] = u
         counts["persons"] += 1
         for k in SAME_AS:
@@ -251,6 +277,44 @@ def export(db: Path, out: Path, *, limit: Optional[int] = None,
 def _qid(raw: str) -> str:
     v = str(raw).strip()
     return v if v.upper().startswith("Q") else f"Q{v}"
+
+
+#: Ein Jahr oder ein Datum «28.11.1885», wie die Namen sie tragen.
+_DATE = r"(?:\d{1,2}\.\d{1,2}\.\s*)?\d{3,4}"
+#: «Vorname (1890-1969) Nachname», auch «(1886-)», «(-2000)», «(1915- Nachname»
+#: (Klammer fehlt), «(*1911)» (Stern = geboren), «(*-1956)», Leerzeichen um
+#: den Strich, ein Zusatz danach: «(1861-1948) Ferdinand I. (Bulgarien)».
+_LIFE = re.compile(rf"^(?P<pre>.*?)\s*\(\s*(?P<star>\*)?\s*(?P<born>{_DATE})?\s*(?P<dash>-)?"
+                   rf"\s*(?P<died>{_DATE})?\s*[.)]?\s*(?P<post>.*)$")
+
+
+def _iso(value: Optional[str]) -> Optional[str]:
+    """«1915» bleibt ein Jahr, «6.12.1894» wird «1894-12-06»."""
+    if not value:
+        return None
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.\s*(\d{3,4})", value)
+    if m:
+        return f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+    return value
+
+
+def split_life_years(name: str) -> tuple[str, Optional[str], Optional[str], bool]:
+    """``"Ettore (1915- Tenchio"`` → ``("Ettore Tenchio", "1915", None, False)``.
+
+    Das vierte Feld sagt, ob ein Jahr im Namen stand, das weder Strich noch
+    Stern als Geburt oder Tod ausweist («Louis (1878) Kollros»): der Name wird
+    bereinigt, ein Ereignis wird nicht erfunden.
+    """
+    raw = (name or "").strip()
+    m = _LIFE.match(raw)
+    if not m or not (m["born"] or m["died"]):
+        return raw, None, None, False
+    clean = " ".join(f"{m['pre']} {m['post']}".split()) or raw
+    if m["dash"]:
+        return clean, _iso(m["born"]), _iso(m["died"]), False
+    if m["star"]:
+        return clean, _iso(m["born"]), None, False
+    return clean, None, None, True
 
 
 def _exact_span(b: bg.Build, subject, begin: str, end: str) -> None:

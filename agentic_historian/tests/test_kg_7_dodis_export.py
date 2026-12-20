@@ -214,3 +214,82 @@ def test_das_datum_wird_nicht_erfunden():
     assert dodis._date_bounds("ca. 1950er", None) == (None, None)
     # Ein unmöglicher Tag wird nicht zu einem unmöglichen xsd:date — das Jahr bleibt.
     assert dodis._date_bounds("31.2.1955", 1955) == ("1955-01-01", "1955-12-31")
+
+
+# ── Lebensjahre im Namen (20.12.2026) ───────────────────────────────────────
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Albert (1890-1969) Pictet", ("Albert Pictet", "1890", "1969", False)),
+    ("Ettore (1915- Tenchio", ("Ettore Tenchio", "1915", None, False)),
+    ("Raymond (1886-) Chauvet", ("Raymond Chauvet", "1886", None, False)),
+    ("Renée (-2000) Bordier", ("Renée Bordier", None, "2000", False)),
+    ("Georges (  -1948) Lemaître", ("Georges Lemaître", None, "1948", False)),
+    ("Warren Robinson (1877 - 1962) Austin", ("Warren Robinson Austin", "1877", "1962", False)),
+    ("Edward van Dyke (1896- ) Wight", ("Edward van Dyke Wight", "1896", None, False)),
+    ("Henri (28.11.1885-1968) Grandjean", ("Henri Grandjean", "1885-11-28", "1968", False)),
+    ("Walter E. (6.12.1894  -  20.3.1972) Boveri", ("Walter E. Boveri", "1894-12-06", "1972-03-20", False)),
+    ("Sargent (*9.11.1915) Shriver", ("Sargent Shriver", "1915-11-09", None, False)),
+    ("Silvio (*1911) Mora Bowen", ("Silvio Mora Bowen", "1911", None, False)),
+    ("Pierre (*-1956) Ricard", ("Pierre Ricard", None, "1956", False)),
+    ("(1861-1948) Ferdinand I. (Bulgarien)", ("Ferdinand I. (Bulgarien)", "1861", "1948", False)),
+    # Ohne Strich und Stern: Geburt oder Tod? Der Name wird sauber, kein Ereignis.
+    ("Louis (1878) Kollros", ("Louis Kollros", None, None, True)),
+    ("Pierre-Marie (1925 Halter", ("Pierre-Marie Halter", None, None, True)),
+    ("Robert (1921. Dreyfuss", ("Robert Dreyfuss", None, None, True)),
+    ("Leopold I. (Belgien)", ("Leopold I. (Belgien)", None, None, False)),
+    ("Ulrich Zwingli", ("Ulrich Zwingli", None, None, False)),
+    ("", ("", None, None, False)),
+])
+def test_lebensjahre_werden_aus_dem_namen_genommen(raw, expected):
+    assert dodis.split_life_years(raw) == expected
+
+
+def test_lebensjahre_werden_geburt_und_tod(tmp_path):
+    def mutate(d):
+        d["persons"][0]["name"] = "Ettore (1915- Tenchio"
+        d["persons"][1]["name"] = "Albert (1890-1969) Pictet"
+    db = _db(tmp_path, mutate)
+    out = tmp_path / "dodis.nt"
+    rep = dodis.export(db, out, validate=True, shacl=True)
+    g = Graph().parse(str(out), format="nt")
+    crm = registry.CRM
+    label = URIRef("http://www.w3.org/2000/01/rdf-schema#label")
+    persons = list(g.subjects(RDF.type, crm["E21_Person"]))
+    names = {str(next(g.objects(p, label))) for p in persons}
+    assert {"Ettore Tenchio", "Albert Pictet"} <= names
+    assert not [n for n in names if __import__("re").search(r"\(\s*\d|\d\s*-", n)], names
+
+    # So viele Geburten und Tode, wie die Namen der Quelle Jahre tragen.
+    con = sqlite3.connect(db)
+    raw = [r[0] for r in con.execute("SELECT name FROM persons")]
+    con.close()
+    split = [dodis.split_life_years(n) for n in raw]
+    births = list(g.subjects(RDF.type, crm["E67_Birth"]))
+    deaths = list(g.subjects(RDF.type, crm["E69_Death"]))
+    assert rep.counts["births"] == len(births) == sum(1 for _, b, _, _ in split if b)
+    assert rep.counts["deaths"] == len(deaths) == sum(1 for _, _, d, _ in split if d)
+
+    def year(person, kind, prop):
+        event = next(g.subjects(crm[prop], person))
+        span = next(g.objects(event, crm["P4_has_time-span"]))
+        return str(next(g.objects(span, crm["P82a_begin_of_the_begin"])))[:4]
+    by_name = {str(next(g.objects(p, label))): p for p in persons}
+    assert year(by_name["Ettore Tenchio"], "birth", "P98_brought_into_life") == "1915"
+    assert year(by_name["Albert Pictet"], "death", "P100_was_death_of") == "1969"
+    assert not list(g.subjects(crm["P100_was_death_of"], by_name["Ettore Tenchio"]))
+
+
+def test_ein_unklares_jahr_bleibt_als_notiz_und_wird_kein_ereignis(tmp_path):
+    def mutate(d):
+        d["persons"][0]["name"] = "Louis (1878) Kollros"
+    db = _db(tmp_path, mutate)
+    out = tmp_path / "dodis.nt"
+    rep = dodis.export(db, out, validate=True, shacl=True)
+    g = Graph().parse(str(out), format="nt")
+    crm = registry.CRM
+    label = URIRef("http://www.w3.org/2000/01/rdf-schema#label")
+    person = next(s for s in g.subjects(label, Literal("Louis Kollros")))
+    assert Literal("Name in Dodis: Louis (1878) Kollros") in set(g.objects(person, crm["P3_has_note"]))
+    assert not list(g.subjects(crm["P98_brought_into_life"], person))
+    assert not list(g.subjects(crm["P100_was_death_of"], person))
+    assert rep.counts["life_years_unclear"] >= 1

@@ -19,6 +19,17 @@ Zwei Quellen, keine davon unsere SQLite:
    orgName 12 518, alle als ``per|loc|org`` + sechs Ziffern, oft mit
    TEI-lokalem Suffix (``per010051a.01``), der auf den Stamm gekürzt wird.
 
+**Weitere Überlieferungen (20.12.2026).** 968 der 5 596 Dateien haben kein
+``<body>``: es sind weitere Überlieferungen eines Stücks — ``SSRQ-SG-III_4-1-2``
+ist eine Abschrift der Urkunde ``…-1-1`` von 1050, mit derselben
+Inhaltsangabe, ohne eigenen Text. Jede hat ein Geschwister mit Text (gleicher
+Stamm, andere letzte Nummer). Sie wird kein eigenes Dokument — sonst zählte
+der Graph jedes Stück so oft, wie es überliefert ist —, ihre Verweise gehen an
+das Stück mit Text (das mit der kleinsten Nummer), und das Stück trägt die
+Überlieferung als Notiz. So zählen Graph und ``ssrq_mcp`` (``ingest_editio.py``)
+dieselben 4 628 Stücke. Eine Datei ohne Text und ohne Geschwister bliebe ein
+Dokument (gemessen: keine).
+
 Was **nicht** gebaut wird: ``pers:hist`` (Zeitstempel der Bearbeitung — nie
 ein Datum der Person), Literaturverweise als ``owl:sameAs`` (eine
 Literaturangabe ist keine Identität; sie wird P3-Notiz), Ortsnamen (der Dump
@@ -75,6 +86,11 @@ _TEI_REF = re.compile(r'<(persName|placeName|orgName)\b[^>]*\bref="([^"]+)"')
 #: SSRQ (deutsch), SDS (Sources du droit suisse, Vaud/Neuchâtel/Fribourg) und FDS
 #: (Fonti del diritto svizzero) sind drei Kennungen derselben Sammlung; die
 #: erste Fassung kannte nur SSRQ- und liess 740 Vaudoiser Editionen liegen.
+#: Hat die Datei eine Transkription? (968 von 5 596 haben keine.)
+_TEI_BODY = re.compile(r"<body[\s>]")
+#: «SSRQ-SG-III_4-1-2» → Stamm «SSRQ-SG-III_4-1», Nummer 2.
+_LAST_NUMBER = re.compile(r"^(.+)-(\d+)$")
+
 #: Ein <idno> kann Attribute tragen (source="…").
 _TEI_IDNO = re.compile(r"<idno[^>]*>\s*((?:SSRQ|SDS|FDS)-[^<\s]+)\s*</idno>")
 _TEI_ORIGDATE = re.compile(r"<origDate\b([^>]*)>")
@@ -185,7 +201,7 @@ def export(register: Path, tei_dir: Optional[Path], out: Path, *, limit: Optiona
     counts = Counter({k: 0 for k in (
         "persons", "groups", "names", "gnd", "hls", "literature_notes", "births", "deaths",
         "attestations", "occupations", "residences", "memberships", "partnerships", "parenthood",
-        "relations", "documents", "documents_dated", "mentions", "mentions_distinct")})
+        "relations", "documents", "documents_dated", "mentions", "mentions_distinct", "witnesses")})
     held: dict = {"unknown_relations": 0, "relations_to_unknown": 0, "names_without_text": 0,
                   "undated_persons": 0, "families_without_record": 0,
                   "tei_without_idno": 0, "tei_refs_dangling": 0, "tei_refs_unparsed": 0,
@@ -375,13 +391,26 @@ def export(register: Path, tei_dir: Optional[Path], out: Path, *, limit: Optiona
         files = sorted(Path(tei_dir).rglob("*.xml"))
         if limit is not None:
             files = files[:limit]
-        for f in files:
-            xml = f.read_text(encoding="utf-8", errors="replace")
+        texts = [(f, f.read_text(encoding="utf-8", errors="replace")) for f in files]
+        seen_mentions: set[tuple[str, str]] = set()
+        witness_of = witnesses(
+            (m.group(1), bool(_TEI_BODY.search(xml)))
+            for _, xml in texts if (m := _TEI_IDNO.search(xml)))
+        for f, xml in texts:
             m = _TEI_IDNO.search(xml)
             if not m:
                 held["tei_without_idno"] += 1
                 continue
             doc_id = m.group(1)
+            if doc_id in witness_of:
+                # Eine weitere Überlieferung: ihre Verweise gehören dem Stück.
+                main_id = witness_of[doc_id]
+                du = b.document(main_id, main_id, identifier=("ssrq", main_id),
+                                same_as=[EDITION_URL.format(id=main_id)])
+                b.note(du, f"Weitere Überlieferung: {doc_id}")
+                counts["witnesses"] += 1
+                _mentions(b, du, main_id, xml, person_node, family_node, counts, held, seen_mentions)
+                continue
             title = _TAGS.sub("", (_TEI_TITLE.search(xml).group(1) if _TEI_TITLE.search(xml) else "")).strip()
             title = re.sub(r"\s+", " ", title)[:300] or doc_id
             du = b.document(doc_id, doc_id, identifier=("ssrq", doc_id), same_as=[EDITION_URL.format(id=doc_id)])
@@ -399,26 +428,7 @@ def export(register: Path, tei_dir: Optional[Path], out: Path, *, limit: Optiona
             if rep_m:
                 b.note(du, f"Archiv: {_TAGS.sub('', rep_m.group(1)).strip()}")
             counts["documents"] += 1
-            seen: set[tuple[str, str]] = set()
-            for kind, ref in _TEI_REF.findall(xml):
-                st = stem(ref)
-                if st is None:
-                    held["tei_refs_unparsed"] += 1
-                    continue
-                target_uri = URIRef(REG + st)
-                if st.startswith("per"):
-                    tu = person_node(target_uri)
-                elif st.startswith("org"):
-                    tu = family_node(target_uri)
-                else:
-                    tu = b.place(st, None, same_as=[str(target_uri)])
-                if tu is None:
-                    held["tei_refs_dangling"] += 1
-                    continue
-                b.mention(du, tu)
-                counts["mentions"] += 1
-                if (doc_id, st) not in seen:
-                    seen.add((doc_id, st)); counts["mentions_distinct"] += 1
+            _mentions(b, du, doc_id, xml, person_node, family_node, counts, held, seen_mentions)
 
     held["unknown_relation_kinds"] = dict(unknown_rel.most_common())
     held["unknown_relations"] = sum(unknown_rel.values())
@@ -431,6 +441,51 @@ def export(register: Path, tei_dir: Optional[Path], out: Path, *, limit: Optiona
     rep.seconds = time.monotonic() - t0
     write_manifest(rep, out)
     return rep
+
+
+def witnesses(files: Iterable[tuple[str, bool]]) -> dict[str, str]:
+    """``(idno, hat_body)`` → ``{idno der Überlieferung: idno des Stücks}``.
+
+    Eine Datei ohne ``<body>`` ist eine weitere Überlieferung, wenn ein
+    Geschwister (gleicher Stamm, andere letzte Nummer) Text hat; das Stück ist
+    das Geschwister mit Text und der kleinsten Nummer.
+    """
+    files = list(files)
+    with_body: dict[str, list[tuple[int, str]]] = {}
+    for idno, has_body in files:
+        m = _LAST_NUMBER.match(idno)
+        if has_body and m:
+            with_body.setdefault(m.group(1), []).append((int(m.group(2)), idno))
+    out: dict[str, str] = {}
+    for idno, has_body in files:
+        m = _LAST_NUMBER.match(idno)
+        if has_body or not m or m.group(1) not in with_body:
+            continue
+        out[idno] = min(with_body[m.group(1)])[1]
+    return out
+
+
+def _mentions(b, du, doc_id: str, xml: str, person_node, family_node, counts, held,
+              seen: set[tuple[str, str]]) -> None:
+    for kind, ref in _TEI_REF.findall(xml):
+        st = stem(ref)
+        if st is None:
+            held["tei_refs_unparsed"] += 1
+            continue
+        target_uri = URIRef(REG + st)
+        if st.startswith("per"):
+            tu = person_node(target_uri)
+        elif st.startswith("org"):
+            tu = family_node(target_uri)
+        else:
+            tu = b.place(st, None, same_as=[str(target_uri)])
+        if tu is None:
+            held["tei_refs_dangling"] += 1
+            continue
+        b.mention(du, tu)
+        counts["mentions"] += 1
+        if (doc_id, st) not in seen:
+            seen.add((doc_id, st)); counts["mentions_distinct"] += 1
 
 
 def main(argv: Optional[list[str]] = None) -> int:
