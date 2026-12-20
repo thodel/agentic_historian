@@ -377,11 +377,17 @@ class Build:
         return u
 
     def membership(self, person: URIRef, group: URIRef, kind: str, *,
-                   begin: Optional[int] = None, end: Optional[int] = None) -> URIRef:
+                   begin: Optional[int] = None, end: Optional[int] = None,
+                   key: Optional[str] = None) -> URIRef:
         """sdh-slc:C5 Membership (memberOf, citizenOf, Familie) — mit Zeit, wo
         die Quelle eine hat. Dazu immer P107 an der Gruppe, damit die einfache
-        Frage «wer gehört dazu» ohne den Umweg über C5 geht."""
-        u = self.ns[f"{slug(self.ds.key)}/membership/{slug(kind)}/{str(person).rsplit('/', 1)[1]}--{str(group).rsplit('/', 1)[1]}"]
+        Frage «wer gehört dazu» ohne den Umweg über C5 geht.
+
+        ``key`` trennt Amtszeiten: eine Ratsliste setzt dieselbe Person Jahr für
+        Jahr in denselben Rat, und jede Wahl ist eine eigene Mitgliedschaft mit
+        eigener Zeit (ohne Schlüssel fielen sie in einen Knoten mit vielen P4)."""
+        u = self.ns[f"{slug(self.ds.key)}/membership/{slug(kind)}/{str(person).rsplit('/', 1)[1]}--{str(group).rsplit('/', 1)[1]}"
+                    + (f"/{slug(key)}" if key else "")]
         self.g.add((u, RDF.type, SDH_SLC["C5"]))
         self.g.add((u, SDH_SLC["P1"], person))
         self.g.add((u, SDH_SLC["P2"], group))
