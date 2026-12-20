@@ -132,7 +132,8 @@ end to end against the pinned image (index, serve, `--check`).
    `include` line in the `tei.dh.unibe.ch` server block, `nginx -t` before
    every reload.
    With it, `nginx-sparql-zones.conf` to `/etc/nginx/conf.d/sparql-zones.conf`
-   (http context; 20.12.2026): addresses outside `130.92.0.0/16` get 10 queries
+   (http context; 20.12.2026): addresses outside `130.92.0.0/16` and the VPN pool `172.30.0.0/16`
+   get 10 queries
    a minute (burst 10, 2 at a time, else 429), GET only (405), and no `SERVICE`
    (403) — QLever opens the connection a `SERVICE` clause names, so a stranger
    could make idhefix call hosts inside the university network. Requests are
