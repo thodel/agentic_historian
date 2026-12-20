@@ -107,6 +107,9 @@ SOURCES: tuple[Source, ...] = (
     # Der erste neue Bestand nach den Anforderungen an den Wissensgraphen
     # (18.12.2026, D-3); Abbildung in sources/hls.md (D-1).
     _db("hls", "D-3", "KG_HLS_DB"),
+    # Der nächste nach dem HLS (Entscheid 20.12.2026): das HBLS, mit den
+    # «sicheren» Links ins HLS als Brücke; Abbildung in sources/hbls.md.
+    _db("hbls", "HBLS", "KG_HBLS_DB"),
 )
 
 @dataclass(frozen=True)

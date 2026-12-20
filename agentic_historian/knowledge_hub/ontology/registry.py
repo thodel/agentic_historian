@@ -173,7 +173,7 @@ TERMS: tuple[Term, ...] = (
     _p(RDF_NS, "type", "w3c"),
     _p(RDFS_NS, "label", "w3c", range=LITERAL),
     _p(RDFS_NS, "comment", "w3c", range=LITERAL),
-    _p(OWL, "sameAs", "w3c", "öffentliche URI der Quelle: dodis.ch, Register-URI, Wikidata, GND, HLS, VIAF, DaSCH-ARK (MLS)"),
+    _p(OWL, "sameAs", "w3c", "öffentliche URI der Quelle: dodis.ch, Register-URI, Wikidata, GND, HLS, VIAF, DaSCH-ARK (MLS), DigiBern-Scan (HBLS)"),
     _c(PROV, "Entity", "w3c", "der Datensatz (Dodis Open-Data 2024, SSRQ-Dump, KF-Edition, die 27 Lexika des MLS; "
        "Korpus: der data/outputs-Lauf)"),
     _c(PROV, "Activity", "w3c", "der Bau; Korpus: Erkennungslauf, Fusionsentscheidung, Auswahl"),
