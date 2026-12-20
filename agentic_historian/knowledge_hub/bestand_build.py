@@ -115,6 +115,12 @@ SOURCES: tuple[Source, ...] = (
     # das Register des Stücks liegt im Repo. Abbildung in sources/qsg_ratslisten.md.
     Source("qsg_ratslisten", "qsg_ratslisten",
            (("--tei", "KG_QSG_RATSLISTEN_TEI", "{db_dir}/qsg/QSG_NF_II_2_B.xml", True),), "Listen"),
+    # Der Kleine Rat von Zürich 1225–1798 nach Schnyders Register (Excel des
+    # Staatsarchivs Zürich, als TSV; Bestand «zhrat»), mit der Brücke zu den
+    # QSG-Ratslisten über deren Register. Abbildung in sources/zh_rat.md.
+    Source("zh_rat", "zh_rat",
+           (("--tsv", "KG_ZH_RAT_TSV", "{db_dir}/zhrat/zh_rat.tsv", True),
+            ("--qsg-tei", "KG_QSG_RATSLISTEN_TEI", "{db_dir}/qsg/QSG_NF_II_2_B.xml", False)), "Listen"),
 )
 
 @dataclass(frozen=True)
