@@ -12,6 +12,9 @@ corpus graph built by KG-2 (#328) and KG-3 (#329). Issue: #330.
 
 ## Phase 2: the Bestandsgraph on idhefix, `/sparql/` on tei
 
+**Adding a holding:** see [`docs/KG_BESTAND_PUBLIZIEREN.md`](../../docs/KG_BESTAND_PUBLIZIEREN.md)
+— infrastructure as of 20.12.2026, the exporter contract, tests, and the steps to go live.
+
 Why idhefix: tei has 3.9 GB RAM and one core; idhefix 257 GB and 48, and the
 holdings' databases lie there (`docs/KG_BESTANDSGRAPH_PLAN.md`, decision 1).
 
