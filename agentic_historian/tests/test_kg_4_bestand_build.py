@@ -273,6 +273,7 @@ def test_unknown_addresses_get_ten_queries_a_minute_get_only_and_no_service():
     pro Minute, nur GET, kein SERVICE (QLever öffnet die Verbindung, gemessen)."""
     zones = (QDIR / "nginx-sparql-zones.conf").read_text(encoding="utf-8")
     assert "rate=10r/m" in zones and "130.92.0.0/16  1;" in zones
+    assert "172.30.0.0/16  1;" in zones      # das VPN: dort kommen die Clients an, nicht aus 130.92
     assert re.search(r"map \$sparql_known \$sparql_key \{\s*0\s+\$binary_remote_addr;\s*1\s+\"\";", zones)
     post = _zone_map(zones, "sparql_post_refused")
     assert _refused(post, "0:POST") and not _refused(post, "1:POST") and not _refused(post, "0:GET")

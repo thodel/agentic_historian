@@ -20,7 +20,7 @@ Der nächtliche Lauf auf **idhefix** (03:17 CET) geht in vier Schritten:
 
 Aufrufe von aussen:
 - **Bot:** fragt über einen SSH-Tunnel auf tei.
-- **Öffentlich:** Der Endpunkt `https://tei.dh.unibe.ch/sparql/` ist noch nicht freigeschaltet und antwortet mit 404.
+- **Öffentlich:** `https://tei.dh.unibe.ch/sparql/`, seit 20.12.2026. Für Adressen ausserhalb der Universität gedrosselt.
 
 Einen Bestand hinzufügen heisst:
 1. einen Exporter schreiben;
@@ -43,7 +43,7 @@ Mehr braucht es nicht, an Index, Dienst und Tunnel ändert sich nichts.
 | Nächtlicher Lauf | `qlever-refresh.timer`, täglich 03:17 CET (± 10 min) → `qlever-refresh.service` → `deploy/qlever/refresh_bestand.sh` | Dauer eines vollen Baus etwa 6 Minuten |
 | Faktoid-Instanz | `qlever-faktoid.service`, `127.0.0.1:7020`, Index in `~/kg-faktoid/kg` | **Provisorisch** (PR 969): einmal von Hand mit `KG_FACTOIDS=1` gebaut, ohne nächtlichen Lauf |
 | Tunnel auf tei | `dh@130.92.252.85`: `sparql-tunnel` (`127.0.0.1:7019`), `sparql-docker-tunnel` (`172.17.0.1:7019`), `sparql-faktoid-tunnel` (`172.17.0.1:7020`) | Die Container des Bots erreichen den Graphen als `http://host.docker.internal:7019/` bzw. `:7020/` |
-| Öffentlich | `https://tei.dh.unibe.ch/sparql/` | **404**: Der nginx-Schnipsel `deploy/qlever/nginx-qlever.conf` ist nicht eingebunden. Das ist ein root-Schritt, den Tobias selbst macht |
+| Öffentlich | `https://tei.dh.unibe.ch/sparql/`, live seit 20.12.2026 (`snippets/qlever.conf`, `conf.d/sparql-zones.conf`) | Universität (`130.92.0.0/16`) und VPN (`172.30.0.0/16`) ohne Grenze. Alle anderen: 10 Abfragen pro Minute, nur GET, kein `SERVICE`. Protokoll in `/var/log/nginx/sparql.access.log`. Änderungen an nginx sind root-Schritte, die Tobias selbst macht |
 | Ressourcen idhefix | 48 Kerne, 251 GB RAM, Platte **95 % belegt** (95 GB frei, 20.12.2026) | Für die Tripel reicht der Platz. Keine Kopien grosser Datenbanken anlegen |
 
 ## 3. Was der nächtliche Lauf tut
