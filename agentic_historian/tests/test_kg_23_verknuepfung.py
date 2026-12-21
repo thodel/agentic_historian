@@ -131,3 +131,72 @@ def test_grades():
 def test_the_card_does_not_call_a_mention_a_life():
     t = K.card_text({"label": "Fritz Real", "names": [], "roles": [], "von": "1939", "bis": "2006"})
     assert "erwähnt 1939–2006" in t and "–" in t and "1939–2006 ·" not in t
+
+
+# ── Schritt 5: die Ebene links ──────────────────────────────────────────────
+
+from knowledge_hub.sources import links as L  # noqa: E402
+from knowledge_hub.verknuepfung import ebene as EB  # noqa: E402
+
+ID = "https://tei.dh.unibe.ch/id/"
+
+
+def test_vv_ids_land_on_the_graph_uris():
+    assert EB.vv_uri("bullinger:P3196") == ID + "bullinger/person/p3196"
+    assert EB.vv_uri("qsg:p8f47f0a9") == ID + "qsgreg/person/p8f47f0a9"
+    assert EB.vv_uri("ssrq:person027161") == ID + "ssrq/person/per027161"
+    assert EB.vv_uri("sg:stadtasg-actors-87") is None                       # kein Bestand
+
+
+def _cand(a, b, stufe, kennung="", **kw):
+    return json.dumps({"a": a, "b": b, "stufe": stufe, "kennung": kennung, "name": 0.97, "embedding": 0.93,
+                       "geburt_gleich": True, "tod_gleich": False, "rolle_gleich": False, **kw}) + "\n"
+
+
+def test_only_unjudged_strong_and_middle_pairs_go_into_the_layer(tmp_path):
+    p, q, r = ID + "hls/person/1", ID + "hbls/person/x", ID + "sikart/person/9"
+    (tmp_path / "kandidaten.jsonl").write_text(
+        _cand(p, q, "stark") + _cand(q, r, "mittel") + _cand(p, r, "schwach")
+        + _cand(r, ID + "kf/person/per1", "stark", kennung="ja")                # schon über sameAs verbunden
+        + _cand(r, ID + "kf/person/per2", "mittel", kennung="nein"))            # Kennung widerspricht
+    with (tmp_path / "wortlaut.tsv").open("w", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t")
+        w.writerow(["a", "b", "name_a", "name_b", "sim", "support", "grade", "kennung", "docs"])
+        w.writerow(["bullinger:P1", "qsg:p1", "", "", "1.0", "2", "stark", "", "bullinger:1=qsg:Q-1"])
+        w.writerow(["bullinger:P2", "qsg:p2", "", "", "0.9", "1", "mittel", "", ""])      # nicht gemessen
+    rows, n = EB.collect(tmp_path)
+    assert sorted((r["stufe"], r["herkunft"]) for r in rows) == [
+        ("mittel", "karten"), ("stark", "karten"), ("stark", "wortlaut")]
+    assert n["karten_stark_kennung_ja"] == 1 and n["karten_mittel_kennung_nein"] == 1
+    w = next(r for r in rows if r["herkunft"] == "wortlaut")
+    assert w["a"] == ID + "bullinger/person/p1" and "in 2 Stücken" in w["belege"]
+
+
+def test_the_layer_asserts_candidates_never_identity(tmp_path):
+    p, q, r = ID + "hls/person/1", ID + "hbls/person/x", ID + "sikart/person/9"
+    part = tmp_path / "p.nt"
+    part.write_text("".join(f"<{u}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
+                            "<http://www.cidoc-crm.org/cidoc-crm/E21_Person> .\n" for u in (p, q, r)))
+    assert L.persons([part]) == {p, q, r}
+    rows = [{"a": q, "b": p, "stufe": "stark", "herkunft": "karten", "belege": "Name 0.97"},
+            {"a": p, "b": q, "stufe": "stark", "herkunft": "karten", "belege": "doppelt"},
+            {"a": p, "b": ID + "ssrq/person/per9", "stufe": "mittel", "herkunft": "wortlaut", "belege": ""}]
+    g, rep = L.build(rows, L.persons([part]), version="t")
+    from rdflib import URIRef
+    from rdflib.namespace import OWL
+    e13 = list(g.subjects(L.RDF.type, L.CRM["E13_Attribute_Assignment"]))
+    assert len(e13) == 1
+    assert g.value(e13[0], L.CRM["P140_assigned_attribute_to"]) == URIRef(q) or \
+        g.value(e13[0], L.CRM["P140_assigned_attribute_to"]) == URIRef(p)
+    assert not list(g.triples((None, OWL.sameAs, None)))
+    assert rep.counts["links"] == 1 and rep.withheld == {"duplicate_pair": 1, "person_not_in_graph": 1}
+    g2, _ = L.build(list(reversed(rows)), L.persons([part]), version="t")
+    assert {str(s) for s in g2.subjects(L.RDF.type, L.CRM["E13_Attribute_Assignment"])} == {str(e13[0])}
+
+
+def test_the_layer_is_off_until_switched_on():
+    from knowledge_hub import bestand_build as bb
+    lay = next(x for x in bb.LAYERS if x.name == "links")
+    assert lay.graph.endswith("/graph/links") and not lay.default_on
+    assert [x.name for x, _ in bb.layers_enabled({"KG_LINKS": "1"})] == ["links"]
+    assert set(lay.reads) == {s.name for s in bb.SOURCES}                     # alle Bestände

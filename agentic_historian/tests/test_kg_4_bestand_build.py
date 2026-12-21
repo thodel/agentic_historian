@@ -515,3 +515,23 @@ def test_jeder_exporter_kennt_die_argumente_des_baus(src):
         argv += [flag, "x"]
     argv += ["--out", "x.nt", "--commit", "abc1234"]
     real(seen["parser"], argv)        # wirft SystemExit(2) bei einem unbekannten Argument
+
+
+# ── the links layer: candidates over all holdings, its file is an input ──────
+
+def test_the_links_layer_reads_its_file_and_rebuilds_when_it_changes(tmp_path):
+    env = _env(tmp_path, KG_LINKS="1")
+    tsv = Path(env["KG_SOURCE_DB_DIR"]) / "links" / "ebene.tsv"
+    tsv.parent.mkdir()
+    tsv.write_text("a\tb\tstufe\therkunft\tbelege\n", encoding="utf-8")
+    run = FakeRunner(triples={"links": 5})
+    out = tmp_path / "kg"
+    m = bb.build(out, env=env, commit="abc", runner=run, python="py")
+    call = run.calls[-1]
+    assert call[:3] == ["py", "-m", "knowledge_hub.sources.links"]
+    assert call[call.index("--ebene") + 1] == str(tsv)
+    assert (out / "parts" / "links.nt.graph").read_text().strip().endswith("/graph/links")
+    assert bb.build(out, env=env, commit="abc", runner=run, python="py")["status"] == "unchanged"
+    tsv.write_text("a\tb\tstufe\therkunft\tbelege\nx\ty\tstark\tkarten\t\n", encoding="utf-8")
+    assert bb.build(out, env=env, commit="abc", runner=run, python="py")["status"] == "built"
+    assert m["graphs"]["https://tei.dh.unibe.ch/id/graph/links"]["licence"] == "CC BY 4.0"

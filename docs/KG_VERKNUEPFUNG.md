@@ -2,8 +2,9 @@
 
 Stand 20.12.2026, Live-Graph Bau 0ef6928 (12 003 753 Tripel, 238 956 Personen in 12 Beständen).
 Code in `agentic_historian/knowledge_hub/verknuepfung/`, Tests in `tests/test_kg_23_verknuepfung.py`.
-**Nichts davon steht im Graphen.** Die Module erzeugen Kandidaten mit Stufe und Belegen und messen sie;
-was live geht, ist Schritt 5 (eine eigene Ebene `links`, mit Go).
+Die Schritte 1–4 erzeugen Kandidaten mit Stufe und Belegen und messen sie. Schritt 5 schreibt `stark` und
+`mittel` als eigene Ebene `links` in einen eigenen benannten Graphen, **nie als `owl:sameAs`**; im Bau aus,
+bis `KG_LINKS=1` gesetzt ist.
 
 Regel (vv, Tobias 18.11.2026): «sicher» bleibt einer gemeinsamen Kennung aus der Quelle vorbehalten.
 Die Stufen hier heissen darum `stark`, `mittel` und `schwach`.
@@ -141,18 +142,68 @@ Hochgerechnet auf den Anteil richtiger Paare in `mittel` vor den Embeddings (≈
 richtig. Von den 5 falschen «gleich» sind 3 KF↔SSRQ-Paare, bei denen das SSRQ-Register dieselbe Person
 offenbar unter zwei Nummern führt (wie Klingenfuss); echte Fehler: Winkelried und Oertli (Escher-Karte ohne Jahre).
 
-## Was daraus folgt (Vorschlag für Schritt 5)
+## Schritt 5: die Ebene `links` (`verknuepfung/ebene.py`, `sources/links.py`)
 
-1. **`stark` (4 799 neu) und Schritt 1 `stark` (112 neu)** sind reif für die Ebene `links`, als
-   E13 mit Stufe und Belegen. Ob sie `owl:sameAs` werden (dann sieht der Bot die Cluster), entscheidet
-   Tobias: Die Regel «sicher nur mit Kennung» müsste dafür um «stark, gemessen 99,9 %» erweitert werden.
-2. **`mittel`** (84,9 %; mit Richter «gleich» höher) nur als Kandidat (Personenseite: «möglicherweise dieselbe
-   Person»), nie `owl:sameAs`.
-3. **Funde für die Quellen:** Doppelte Einträge im SSRQ-Register (KF↔SSRQ), doppelte Wikidata-Items aus
-   SIKART, ein falsches Goldpaar (Sozzini/Celsi). Das gehört als Liste an die Bestände.
+Entscheid Tobias 21.12.2026: **eigene Ebene, nie `owl:sameAs`.** Der Bot bildet Cluster weiterhin nur aus
+gemeinsamen Kennungen; die Ebene ändert daran nichts.
+
+**Eingabe** `ebene.tsv` (2 MB), gebaut aus `kandidaten.jsonl` und `wortlaut.tsv`:
+
+| | Paare |
+|---|---:|
+| Schritt 4 `stark` ohne Kennungsurteil | 4 799 |
+| Schritt 4 `mittel` ohne Kennungsurteil | 8 421 |
+| Schritt 1 `stark` ohne Kennungsurteil, beide Seiten Bestände | 108 |
+| **Zeilen** (Paare aus beiden Schritten zusammengelegt) | **13 275** (4 907 `stark`, 8 368 `mittel`) |
+
+Ausgelassen: Paare mit Kennungsurteil «ja» (schon über `owl:sameAs` verbunden) oder «nein» (eine Kennung
+widerspricht); Schritt 1 `mittel` und `schwach` (nicht gemessen); Paare mit St. Gallen oder Thun (noch kein Bestand).
+
+**Modell** je Paar, im benannten Graphen `https://tei.dh.unibe.ch/id/graph/links`:
+
+```turtle
+ah:links/link/<sha1(a, b)>  a crm:E13_Attribute_Assignment ;
+    crm:P140_assigned_attribute_to  <Person a> ;      # a < b, die Aussage ist symmetrisch
+    crm:P141_assigned               <Person b> ;
+    crm:P177_assigned_property_of_type  ah:links/link-type/moeglicherweise-dieselbe-person ;
+    crm:P2_has_type                 ah:links/link-grade/stark ;   # oder …/mittel
+    crm:P3_has_note  "Name 1.00; Embedding 0.93 | in 3 Stücken mit gleichem Wortlaut beide genannt (…)" ;
+    prov:wasGeneratedBy  ah:links/build/<commit> ;
+    prov:wasDerivedFrom  ah:dataset/links .
+```
+
+Gegen den heutigen Personenbestand: **13 248 Verknüpfungen, 105 998 Tripel**, 27 Paare zurückgehalten
+(SSRQ-Personen aus vv, die das Register im Graphen nicht führt). Die Ebene allein ist nach der KG-6-Prüfung
+gültig; ihre Personen typisieren die Bestände.
+
+**Im Bau** (`bestand_build.LAYERS`): Schalter `KG_LINKS=1`, **aus ohne ihn**; liest die Personen aller
+Bestände und `{db_dir}/links/ebene.tsv` (`KG_LINKS_TSV`). Die Datei ist Teil des Fingerprints: eine neue
+Fassung löst den nächsten Bau aus. Lizenz der Ebene CC BY 4.0 (zu bestätigen).
+
+**Abfrage**, z. B. alle Kandidaten einer Person:
+
+```sparql
+PREFIX crm: <http://www.cidoc-crm.org/cidoc-crm/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?andere ?stufe ?belege WHERE {
+  GRAPH <https://tei.dh.unibe.ch/id/graph/links> {
+    { ?l crm:P140_assigned_attribute_to <PERSON> ; crm:P141_assigned ?andere }
+    UNION { ?l crm:P141_assigned <PERSON> ; crm:P140_assigned_attribute_to ?andere }
+    ?l crm:P2_has_type/rdfs:label ?stufe ; crm:P3_has_note ?belege }
+}
+```
+
+**Deploy (mit Go):** `ebene.tsv` nach `~/mcp/data/links/` auf idhefix, `KG_LINKS=1` in
+`~/.config/qlever/env`, Repo pullen; der nächste nächtliche Bau (oder `refresh_bestand.sh`) baut sie.
+
+**Offen:**
+- Funde an die Bestände melden: doppelte Einträge im SSRQ-Register (KF↔SSRQ), doppelte Wikidata-Items aus
+  SIKART, ein falsches Goldpaar (Sozzini/Celsi).
+- Bot und Personenseite: «möglicherweise dieselbe Person» anzeigen (heute liest der Bot nur `owl:sameAs`).
+- `ebene.tsv` neu rechnen, wenn ein Bestand dazukommt (Karten, Embeddings: ≈ 1 h auf dem Mac).
 
 ## Dateien (nicht im Repository)
 
 `_work/ah-editionen-data/links/`: `wortlaut.tsv/.json`, `fenster.tsv`, `karten.jsonl`, `gold.tsv`, `ids.json`,
 `kand_namen.json`, `kand_embed.json`, `karten.npy`, `embed.sqlite`, `recall.json`, `kandidaten.jsonl`,
-`stufen.json`, `richter*.json(l)`, `lesen.tsv`.
+`stufen.json`, `richter*.json(l)`, `lesen.tsv`, `ebene.tsv`.
