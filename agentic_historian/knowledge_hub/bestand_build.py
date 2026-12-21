@@ -147,6 +147,15 @@ class Layer:
     issue: str
     default_on: bool = True     # whether the layer is built when ``switch`` is unset
     withdrawn: str = ""         # why it is off by default, if it is
+    #: Files the layer reads besides the parts, as ``(cli flag, env var, default)``;
+    #: passed to the module and part of the fingerprint, so a new file rebuilds.
+    files: tuple[tuple[str, str, str], ...] = ()
+
+
+def layer_files(layer: Layer, env: dict | None = None) -> list[tuple[str, Path]]:
+    env = dict(os.environ if env is None else env)
+    db_dir = env.get("KG_SOURCE_DB_DIR", DEFAULT_DB_DIR)
+    return [(flag, Path(env.get(var) or default.format(db_dir=db_dir))) for flag, var, default in layer.files]
 
 
 #: Dodis is read since its persons carry Wikidata/GND/HLS from Wikidata's own
@@ -159,6 +168,16 @@ LAYERS: tuple[Layer, ...] = (
           "KG_HUMANLINEAGE", ("dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher"),
           "KG_HUMANLINEAGE_SOURCES", "HL-9 (#830)", default_on=False,
           withdrawn="dataset withdrawn from Zenodo 19.11.2026 (copyright; ch-h-bot#640)"),
+    # «Möglicherweise dieselbe Person» zwischen den Beständen (docs/KG_VERKNUEPFUNG.md):
+    # E13 mit Stufe und Belegen, nie owl:sameAs (Entscheid 21.12.2026). Liest die
+    # Personen aller Bestände und {db_dir}/links/ebene.tsv; aus, bis KG_LINKS=1 gesetzt ist.
+    Layer("links", "links", "https://tei.dh.unibe.ch/id/graph/links",
+          "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/",
+          "Digital Humanities, Universität Bern: Verknüpfungskandidaten im Bestandsgraphen",
+          "KG_LINKS", ("dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher", "hls", "hbls",
+                       "qsg_ratslisten", "zh_rat", "qsg_register"),
+          "KG_LINKS_SOURCES", "Verknüpfung", default_on=False,
+          files=(("--ebene", "KG_LINKS_TSV", "{db_dir}/links/ebene.tsv"),)),
 )
 #: Next to a part: the named graph it goes into. Without one, the default graph.
 GRAPH_SUFFIX = ".graph"
@@ -245,7 +264,8 @@ def _stat_key(path: Path) -> list:
 
 
 def fingerprint(planned: list[Planned], commit: str,
-                layers: list[tuple[Layer, tuple[str, ...]]] | None = None) -> str:
+                layers: list[tuple[Layer, tuple[str, ...]]] | None = None,
+                env: dict | None = None) -> str:
     """One hash over the commit, the inputs of every runnable source and the
     layers switched on. The same inputs and code give the same fingerprint,
     whatever the clock says. (A new Human Lineage snapshot is not an input
@@ -254,6 +274,10 @@ def fingerprint(planned: list[Planned], commit: str,
             "sources": {p.name: [_stat_key(i) for i in p.inputs] for p in planned if p.runnable}}
     if layers:
         body["layers"] = {layer.name: list(reads) for layer, reads in layers}
+        files = {layer.name: [_stat_key(f) for _, f in layer_files(layer, env) if f.exists()]
+                 for layer, _ in layers if layer.files}
+        if files:
+            body["layer_files"] = files
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
@@ -321,7 +345,7 @@ def build(out_dir: str | Path, *, env: Optional[dict] = None, commit: Optional[s
     commit = _commit() if commit is None else commit
     planned = plan(env)
     layers = layers_enabled(env)
-    fp = fingerprint(planned, commit, layers)
+    fp = fingerprint(planned, commit, layers, env)
     previous = read_manifest(out_dir)
     parts = out_dir / "parts"
     if (not force and previous and previous.get("fingerprint") == fp
@@ -374,7 +398,8 @@ def build(out_dir: str | Path, *, env: Optional[dict] = None, commit: Optional[s
     if built and not failed:
         for layer, reads in layers:
             rows.append(_build_layer(layer, reads, staging, parts, previous, runner=runner,
-                                     python=python, commit=commit, allow_shrink=allow_shrink))
+                                     python=python, commit=commit, allow_shrink=allow_shrink,
+                                     files=layer_files(layer, env)))
     on = {layer.name for layer, _ in layers}
     for layer in LAYERS:            # a layer that is off is said so, never just absent
         if layer.name not in on:
@@ -411,7 +436,7 @@ def build(out_dir: str | Path, *, env: Optional[dict] = None, commit: Optional[s
 
 def _build_layer(layer: Layer, reads: tuple[str, ...], staging: Path, parts: Path,
                  previous: dict | None, *, runner: Runner, python: str, commit: str,
-                 allow_shrink: bool) -> dict:
+                 allow_shrink: bool, files: list[tuple[str, Path]] = ()) -> dict:
     """Build one layer from the staged holdings. A failure keeps the previous
     build of the layer, if there is one; it never fails the holdings."""
     part = staging / f"{layer.name}.nt"
@@ -423,6 +448,8 @@ def _build_layer(layer: Layer, reads: tuple[str, ...], staging: Path, parts: Pat
         return {**meta, "status": "skipped", "reason": "none of the holdings it reads was built"}
     argv = [python, "-m", f"knowledge_hub.sources.{layer.module}", "--graph",
             *[str(i) for i in inputs], "--out", str(part)]
+    for flag, f in files:
+        argv += [flag, str(f)]
     if commit:
         argv += ["--commit", commit]
     code = runner(argv)
