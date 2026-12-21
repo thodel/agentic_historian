@@ -178,7 +178,7 @@ gültig; ihre Personen typisieren die Bestände.
 
 **Im Bau** (`bestand_build.LAYERS`): Schalter `KG_LINKS=1`, **aus ohne ihn**; liest die Personen aller
 Bestände und `{db_dir}/links/ebene.tsv` (`KG_LINKS_TSV`). Die Datei ist Teil des Fingerprints: eine neue
-Fassung löst den nächsten Bau aus. Lizenz der Ebene CC BY 4.0 (zu bestätigen).
+Fassung löst den nächsten Bau aus. Lizenz der Ebene CC BY 4.0 (bestätigt von Tobias 21.12.2026).
 
 **Abfrage**, z. B. alle Kandidaten einer Person:
 
