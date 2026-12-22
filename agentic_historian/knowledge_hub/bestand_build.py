@@ -128,6 +128,11 @@ SOURCES: tuple[Source, ...] = (
     Source("qsg_register", "qsg_register",
            (("--norm", "KG_VV_QSG", "{db_dir}/vv/qsg", True),
             ("--mentions", "KG_VV_MENTIONS", "{db_dir}/vv/mentions.json", False)), "Editionen"),
+    # Dann die SSRQ-Druckbände (Entscheid 22.12.2026, ohne Texte; Bestand «ssrqdruck»), ohne
+    # die TEI-Bände, die schon im Bestand «ssrq» sind. Abbildung in sources/ssrq_druck.md.
+    Source("ssrq_druck", "ssrq_druck",
+           (("--norm", "KG_VV_SSRQ", "{db_dir}/vv/ssrq", True),
+            ("--mentions", "KG_VV_MENTIONS", "{db_dir}/vv/mentions.json", False)), "Editionen"),
 )
 
 @dataclass(frozen=True)
@@ -175,7 +180,7 @@ LAYERS: tuple[Layer, ...] = (
           "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/",
           "Digital Humanities, Universität Bern: Verknüpfungskandidaten im Bestandsgraphen",
           "KG_LINKS", ("dodis", "kf", "ssrq", "mls", "sikart", "bullinger", "escher", "hls", "hbls",
-                       "qsg_ratslisten", "zh_rat", "qsg_register"),
+                       "qsg_ratslisten", "zh_rat", "qsg_register", "ssrq_druck"),
           "KG_LINKS_SOURCES", "Verknüpfung", default_on=False,
           files=(("--ebene", "KG_LINKS_TSV", "{db_dir}/links/ebene.tsv"),)),
 )

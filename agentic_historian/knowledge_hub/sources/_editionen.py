@@ -15,7 +15,7 @@ Turmbücher) in **ein** Format, je Quelle an einen Commit gebunden:
 
 Was hier gebaut wird, ist für alle Quellen gleich (Modell in ``docs/KG_EDITIONEN_PLAN.md``):
 
-* Person E21, Ort E53 (mit Koordinaten, wo die Quelle sie hat), Stück E31 mit der
+* Person E21, Ort E53 (mit Koordinaten, wo die Quelle sie hat; mit ``coord_grade`` nur «sicher»), Stück E31 mit der
   Datierung an seiner E65 und der Gattung als P2 E55; Erwähnung P67 Stück → Person/Ort.
 * ``owl:sameAs`` nur aus ``ids`` (sicher, aus der Quelle) und auf die eigene Registerseite der
   Edition; ``cands`` (wahrscheinlich, möglich) werden **nicht** gebaut, nur gezählt.
@@ -27,13 +27,15 @@ Ein Bestand ist ein dünnes Modul, das eine :class:`Edition` beschreibt und :fun
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from rdflib import URIRef
 
@@ -74,6 +76,12 @@ class Edition:
     #: Kennungsschemata der Quelle, die als sameAs gelten (Teilmenge von ID_URIS)
     same_as_ids: tuple[str, ...] = ("hls", "gnd", "wikidata", "ssrq", "histhub", "viaf")
     extra_note: dict = field(default_factory=dict)
+    #: das Regest eines Stücks als Notiz (Editionstext); aus, wo die Lizenz der Edition keine
+    #: Texte im Graphen zulässt (SSRQ-Druck: nur Register, Titel, Datierung)
+    with_regest: bool = True
+    #: Stufen von ``coord_grade``, deren Koordinaten gebaut werden; eine Koordinate ohne Stufe
+    #: ist die der Quelle selbst. «wahrscheinlich»/«möglich» sind Zuordnungen von vv, nicht sicher.
+    coord_grades: tuple[str, ...] = ("sicher",)
 
 
 def read_jsonl(path: Path) -> Iterator[dict]:
@@ -106,10 +114,16 @@ def id_uris(ed: Edition, ids: dict, counts: Counter) -> tuple[list[str], list[tu
 
 
 def _span(doc: dict) -> tuple[Optional[str], Optional[str]]:
-    """Datierung eines Stücks: ein Tag, sonst Jahr bis Jahr. ``date_text`` ohne Zahl bleibt Notiz."""
+    """Datierung eines Stücks: ein Tag, sonst Jahr bis Jahr. ``date_text`` ohne Zahl bleibt Notiz.
+    Ein Tag, den es im Kalender nicht gibt («1358 Februar 29» im Druck), gilt als sein Jahr:
+    ``xsd:date`` darf ihn nicht tragen."""
     d = doc.get("date")
     if d and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
-        return d, d
+        try:
+            date.fromisoformat(d)
+            return d, d
+        except ValueError:
+            pass
     y, y2 = doc.get("year"), doc.get("year_to")
     if y:
         y2 = y2 if (y2 and int(y2) >= int(y)) else y
@@ -128,15 +142,39 @@ def _doc_label(doc: dict) -> str:
     return f"{head}: {text}" if head and text else (text or head or doc["local_id"])
 
 
+def uri_keys(local_ids: Iterable[str], counts: Counter, what: str) -> dict[str, str]:
+    """Schlüssel für die URIs: ``bg.slug`` faltet Gross-/Kleinschreibung und ``_``/``-``, so dass
+    «BE_II_11-178a» und «…-178A» oder «BE_I_5-1-2» und «BE_I_5-1_2» ein Knoten würden. Wer
+    mit einem anderen zusammenfiele, bekommt die ersten acht Zeichen des SHA-1 seiner Kennung
+    angehängt; alle anderen behalten die lesbare Form."""
+    ids = list(dict.fromkeys(local_ids))
+    by_slug: dict[str, list[str]] = {}
+    for i in ids:
+        by_slug.setdefault(bg.slug(i), []).append(i)
+    keys = {}
+    for group in by_slug.values():
+        for i in group:
+            if len(group) > 1:
+                keys[i] = f"{i}-{hashlib.sha1(i.encode('utf-8')).hexdigest()[:8]}"
+                counts[f"{what}: URI mit Zusatz (Kennung nur in der Schreibung verschieden)"] += 1
+            else:
+                keys[i] = i
+    return keys
+
+
 def build(ed: Edition, norm: Path, mentions: Optional[Path], b: bg.Build,
           counts: Counter, withheld: Counter) -> None:
     docs: dict[str, URIRef] = {}
+    rows = []
     for doc in read_jsonl(norm / "documents.jsonl"):
         why = ed.skip_document(doc) if ed.skip_document else None
         if why:
             withheld[f"Stück: {why}"] += 1
             continue
-        u = b.document(doc["local_id"], _doc_label(doc), same_as=[doc["url"]] if doc.get("url") else [])
+        rows.append(doc)
+    keys = uri_keys((d["local_id"] for d in rows), counts, "Stücke")
+    for doc in rows:
+        u = b.document(keys[doc["local_id"]], _doc_label(doc), same_as=[doc["url"]] if doc.get("url") else [])
         extra = doc.get("extra") or {}
         if extra.get("volume"):
             b.identifier(u, "Band", str(extra["volume"]))
@@ -152,20 +190,25 @@ def build(ed: Edition, norm: Path, mentions: Optional[Path], b: bg.Build,
             b.note(b.creation(u), f"Datierung: {doc['date_text']}")
             withheld["Stück: Datierung ohne lesbares Jahr (als Notiz)"] += 1
         if doc.get("regest") and doc.get("title"):
-            b.note(u, " ".join(doc["regest"].split()))
+            if ed.with_regest:
+                b.note(u, " ".join(doc["regest"].split()))
+            else:
+                withheld["Stück: Regest (Editionstext, nicht gebaut)"] += 1
         docs[doc["id"]] = u
     counts["Stücke"] = len(docs)
 
     records: dict[str, URIRef] = {}
     for kind in ("persons", "places"):
-        for r in read_jsonl(norm / f"{kind}.jsonl"):
+        rows = list(read_jsonl(norm / f"{kind}.jsonl"))
+        keys = uri_keys((r["local_id"] for r in rows), counts, "Personen" if kind == "persons" else "Orte")
+        for r in rows:
             same, local = id_uris(ed, r.get("ids") or {}, withheld)
             reg = ed.register_url(r) if ed.register_url else r.get("url")
             if reg:
                 same.append(reg)
             label = r.get("name") or (r.get("forms") or [None])[0] or r["local_id"]
             if kind == "persons":
-                u = b.person(r["local_id"], label, same_as=same)
+                u = b.person(keys[r["local_id"]], label, same_as=same)
                 for when, ev in ((r.get("birth"), b.birth), (r.get("death"), b.death)):
                     if when:
                         ev(u, when=str(when))
@@ -178,7 +221,11 @@ def build(ed: Edition, norm: Path, mentions: Optional[Path], b: bg.Build,
                     withheld["Person: Ortsangabe ohne Register-Ort (nicht gebaut)"] += 1
             else:
                 lat, lon = r.get("lat"), r.get("lon")
-                u = b.place(r["local_id"], label, lat=lat, lon=lon, same_as=same)
+                grade = r.get("coord_grade")
+                if lat is not None and grade is not None and grade not in ed.coord_grades:
+                    withheld[f"Ort: Koordinate {grade} (nicht sicher, nicht gebaut)"] += 1
+                    lat = lon = None
+                u = b.place(keys[r["local_id"]], label, lat=lat, lon=lon, same_as=same)
                 if lat is not None and lon is not None:
                     counts["Orte mit Koordinaten"] += 1
                 own = r.get("ids") or {}
