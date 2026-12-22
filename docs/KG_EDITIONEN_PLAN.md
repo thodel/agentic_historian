@@ -59,7 +59,7 @@ Tripel geschätzt: SSRQ-Druck 3–4 Mio., alle übrigen zusammen unter 2 Mio. Pl
 1. **Schlüssel.** `qsg` gehört schon den Ratslisten. Vorschlag: neuer Bestand `qsgreg`; die Personen
    beider tragen dieselbe Register-URI und fallen im Bot darüber zusammen. (Ein gemeinsamer Schlüssel
    ergäbe doppelte Tripel über zwei Teile, und die Prüfung «Endpunkt = Manifest» schlüge fehl.)
-2. **SSRQ-Druck öffentlich im Graphen?** NC-Lizenz der Editionstexte; der Graph enthält keine Texte,
+2. **SSRQ-Druck öffentlich im Graphen?** *Entschieden 22.12.2026: ja, ohne Texte (kein Regest).* NC-Lizenz der Editionstexte; der Graph enthält keine Texte,
    nur Register, Titel und Datierung.
 3. **QW:** erst nach Einigung mit der SGG über die Datenlizenz — oder jetzt schon, weil die Website öffentlich ist?
 4. **Missiven SG (NC)** und **Turmbücher (ungeprüftes Modellregister)**: hinein, als Ebene, oder draussen?
@@ -69,5 +69,5 @@ Tripel geschätzt: SSRQ-Druck 3–4 Mio., alle übrigen zusammen unter 2 Mio. Pl
 
 - [x] Bestandsaufnahme, Erwähnungen gemessen (dieser Plan)
 - [x] `_editionen.py` + `qsg_register.py`, Fixture-Test (Gegenproben bestanden), voller Lauf QSG: 399 396 Tripel, VALIDE, Brücke zu den Ratslisten 143/143 (`sources/qsg_register.md`)
-- [ ] SSRQ-Druck (nach Entscheid 2)
+- [x] SSRQ-Druck: Entscheid 2 am 22.12.2026 (hinein, ohne Texte); `ssrq_druck.py`, voller Lauf 2 337 396 Tripel, VALIDE mit SHACL (`sources/ssrq_druck.md`). Dabei im Kern: nur sichere Koordinaten (`coord_grades`), Regest abschaltbar (`with_regest`), URIs bei Kennungen, die sich nur in der Schreibung unterscheiden (`uri_keys`), Tage, die es nicht gibt. Für `qsgreg` heisst das: 1 196 «wahrscheinliche» Koordinaten fallen weg.
 - [ ] EA, QW, Missiven, Thun, Turm (nach Entscheiden)

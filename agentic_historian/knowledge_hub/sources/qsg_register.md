@@ -17,7 +17,7 @@ eines festen Commits von qsg_print_pages), dazu `mentions.json` aus `python -m v
 | vv | Graph |
 |---|---|
 | Person | E21 `…/qsgreg/person/<p…>`, E41 std + Formen, P3 Notiz, E67/E69 (Lebensjahre aus dem Register) |
-| Ort | E53 `…/qsgreg/place/<p…|n…>`, `geo:lat/long`, wo qsg_print Koordinaten hat |
+| Ort | E53 `…/qsgreg/place/<p…|n…>`, `geo:lat/long`, wo qsg_print Koordinaten hat (mit `coord_grade` nur «sicher», seit 22.12.2026) |
 | Stück | E31 `…/qsgreg/document/<Band-Nr>`, Gattung P2, Band und Nummer E42, Datierung an der E65 |
 | Erwähnung | P67 Stück → Person/Ort (Registerseite → Stück auf dieser Seite) |
 | `ids` | `owl:sameAs` HLS, GND, Wikidata, SSRQ-Register |
@@ -40,6 +40,7 @@ Live-Teils `qsg_ratslisten.nt` kommen in `qsgreg` vor (gemessen 20.12.2026).
 
 ## Zurückgehalten
 
+- 1 196 Koordinaten der Stufe «wahrscheinlich» (seit 22.12.2026, mit `ssrqdruck`): nicht gebaut. Davor standen sie im Graphen; der Teil hat seither 395 808 Tripel und 1 512 Orte mit Koordinaten.
 - 1 271 Orte mit einem Vorschlag von vv (`cands`, «wahrscheinlich»/«möglich»), der von der eigenen Kennung abweicht: nicht gebaut.
 - 34 341 Registerverweise, die vv keinem Stück zuordnen kann (Seite ohne eindeutiges Stück, oder ein zurückgehaltener Band); sie fehlen schon in `mentions.json`.
 
