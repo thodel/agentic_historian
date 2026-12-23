@@ -189,6 +189,18 @@ The second call reads only the lines the first did not.
   export, HF upload, training, `eval` on the same 8 test pages, and the
   re-read on the page's own lines for the pages still uncorrected.
 
+### Posting readings made elsewhere (A V 1443, 23.12.)
+
+`transkribus_pipeline(step="reading-upload", run=…, doc=…)` posts page readings
+together with their own lines onto uncorrected pages. They come from
+`<run>/<page>/reading/<name>.json` in the private handoff dataset; the format is
+in `ruemlang/reading_upload.py`. Run it without `upload` first: it ends with the
+list of pages that changed in Transkribus since they were read (corrected, saved
+after the export, or with other text or line geometry), and leaves those out.
+Then a few `pages` with `upload=true`, a look at them, and the rest. Pages
+posted once are not posted again. Lines whose place was only estimated carry
+`atr {geometry:estimated;}` in their `custom` attribute.
+
 ## What stays manual, and why
 
 1. **Switching on a model whose gate did not run.** A second training on the
