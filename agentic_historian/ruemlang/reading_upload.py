@@ -29,13 +29,29 @@ newest version. Refused, page by page:
   ``exported``, or its text or line geometry is not that of ``base``;
 * a line has no text or no usable geometry.
 
+**Layout kept** (29.12.2026). On pages whose regions and baselines a person drew
+or corrected, only the text may change. Such a reading says ``"layout": "keep"``
+and names, instead of geometry, the line of the page each text belongs to::
+
+    {"doc": …, "page": …, "base": …, "exported": …, "layout": "keep",
+     "lines": [{"id": "tr_1_tl_3", "text": "bestättigen"}, …]}
+
+Regions, lines, baselines, polygons, reading order, structure types and the
+lines not listed stay as they are (:func:`apply_text` compares before and after
+and refuses otherwise). Text tags with a place in the line (``add``,
+``strikethrough``, ``unclear``) move along with the words they stood on; one whose
+words are gone is dropped and counted. The refusals above hold here too.
+
 Dry run unless ``--upload``; the built XML lies in the run either way.
 """
 
 from __future__ import annotations
 
+import copy
+import difflib
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
@@ -146,6 +162,123 @@ def apply(xml_text: str, reading: dict) -> tuple[str, dict]:
     return out, {"lines": len(placed), "lines_before": old, **counts}
 
 
+_TAG = re.compile(r"([\w-]+)\s*\{([^}]*)\}")
+_SPAN = re.compile(r"\b(offset|length):\s*(\d+)")
+
+
+def move_tags(custom: str, old: str, new: str) -> tuple[str, int]:
+    """``custom`` with its text tags moved from ``old`` to where the same words stand in
+    ``new``, and how many were dropped because nothing of them is left."""
+    ops = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    out, dropped = [], 0
+    for name, body in _TAG.findall(custom or ""):
+        span = {k: int(v) for k, v in _SPAN.findall(body)}
+        if "offset" in span and "length" in span:
+            a, b = span["offset"], span["offset"] + span["length"]
+            hit = []
+            for op, i1, i2, j1, j2 in ops:
+                lo, hi = max(a, i1), min(b, i2)
+                if lo >= hi:
+                    continue
+                if op == "equal":
+                    hit += [j1 + lo - i1, j1 + hi - i1]
+                elif op == "replace":
+                    hit += [j1, j2]
+            start, end = (min(hit), max(hit)) if hit else (0, 0)
+            words = new[start:end]
+            if not words.strip():
+                dropped += 1
+                continue
+            start += len(words) - len(words.lstrip())
+            place = {"offset": start, "length": len(words.strip())}
+            body = _SPAN.sub(lambda m, place=place: f"{m[1]}:{place[m[1]]}", body)
+        out.append(f"{name} {{{body}}}")
+    return " ".join(out), dropped
+
+
+def _layout(root: ET.Element, ns: str) -> bytes:
+    """The document without its line and region texts and without text tags."""
+    root = copy.deepcopy(root)
+    for tag in ("TextRegion", "TextLine"):
+        for el in root.iter(f"{{{ns}}}{tag}"):
+            for te in el.findall(f"{{{ns}}}TextEquiv"):
+                el.remove(te)
+            if el.get("custom") is not None:
+                el.set("custom", " ".join(f"{n} {{{b}}}" for n, b in _TAG.findall(el.get("custom"))
+                                          if not _SPAN.search(b)))
+    for el in root.iter():
+        el.tail = None
+        if not (el.text or "").strip():
+            el.text = None
+    return ET.tostring(root)
+
+
+def apply_text(xml_text: str, reading: dict) -> tuple[str, dict]:
+    """``xml_text`` with the texts of ``reading`` on its own lines; and a report."""
+    diff = changed(xml_text, reading.get("base"))
+    if diff:
+        raise PageChanged(f"the page changed since it was read: {diff}")
+    root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
+    ns = _ns(root)
+    before = _layout(root, ns)
+    lines = list(root.iter(f"{{{ns}}}TextLine"))
+    by_id = {ln.get("id"): ln for ln in lines}
+    if len(by_id) != len(lines):
+        raise ReadingError("line ids are not unique")
+    items = reading.get("lines") or []
+    if not items:
+        raise ReadingError("a reading without lines")
+    old, seen, dropped = dict(line_texts(root, ns)), set(), 0
+    for i, item in enumerate(items):
+        lid, text = item.get("id"), str(item.get("text") or "").strip()
+        if not text:
+            raise ReadingError(f"line {i + 1} has no text")
+        if lid in seen:
+            raise ReadingError(f"line {lid} is listed twice")
+        ln = by_id.get(lid)
+        if ln is None:
+            raise PageChanged(f"line {lid} is not on the page")
+        if ln.find(f"{{{ns}}}Word") is not None:
+            raise ReadingError(f"line {lid} is divided into words")
+        seen.add(lid)
+        raw = ln.findtext(f"{{{ns}}}TextEquiv/{{{ns}}}Unicode") or ""
+        if ln.get("custom"):
+            custom, gone = move_tags(ln.get("custom"), raw, text)
+            ln.set("custom", custom)
+            dropped += gone
+        _set_text(ln, ns, text)
+    for reg in root.iter(f"{{{ns}}}TextRegion"):
+        mine = reg.findall(f"{{{ns}}}TextLine")
+        if any(ln.get("id") in seen for ln in mine):
+            _set_text(reg, ns, "\n".join(ln.findtext(f"{{{ns}}}TextEquiv/{{{ns}}}Unicode") or "" for ln in mine))
+    now = dict(line_texts(root, ns))
+    if _layout(root, ns) != before or any(now[k] != v for k, v in old.items() if k not in seen):
+        raise ReadingError("more than the listed texts would change")
+    ET.register_namespace("", ns)
+    out = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(root, encoding="unicode")
+    return out, {"lines": len(items), "lines_before": len(lines), "layout": "kept",
+                 "untouched": len(lines) - len(items), "tags_dropped": dropped}
+
+
+def _summary(row: dict) -> str:
+    if row.get("layout") == "kept":
+        return (f" — layout kept: text on {row['lines']} of {row['lines_before']} lines, "
+                f"{row['untouched']} untouched, {row['tags_dropped']} text tags dropped")
+    return (f" — {row['lines']} lines (before {row['lines_before']}), cut {row['cut']}, "
+            f"placed {row['placed']}, estimated {row['estimated']}")
+
+
+def _set_text(el: ET.Element, ns: str, text: str) -> None:
+    """The one TextEquiv of a line or region: where it was, else before TextStyle or at the end."""
+    was = next((k for k, c in enumerate(el) if c.tag == f"{{{ns}}}TextEquiv"), None)
+    for te in el.findall(f"{{{ns}}}TextEquiv"):
+        el.remove(te)
+    te = ET.Element(f"{{{ns}}}TextEquiv")
+    ET.SubElement(te, f"{{{ns}}}Unicode").text = text
+    end = next((k for k, c in enumerate(el) if c.tag == f"{{{ns}}}TextStyle"), len(el))
+    el.insert(end if was is None else was, te)
+
+
 def run(args) -> int:
     from huggingface_hub import snapshot_download
 
@@ -196,7 +329,11 @@ def run(args) -> int:
                                              f"({newest.get('userName') or newest.get('toolName')})")
         else:
             try:
-                xml, rep = apply(ts.get(newest["url"]).text, reading)
+                layout = reading.get("layout") or "replace"
+                if layout not in ("keep", "replace"):
+                    raise ReadingError(f"layout={layout!r}")
+                build = apply_text if layout == "keep" else apply
+                xml, rep = build(ts.get(newest["url"]).text, reading)
             except (ReadingError, ResegError, ET.ParseError) as e:
                 row.update(action="refused", why=str(e))
                 if isinstance(e, PageChanged):
@@ -207,8 +344,11 @@ def run(args) -> int:
                 (root / pdir).mkdir(exist_ok=True)
                 (root / pdir / f"{name}.xml").write_text(xml, encoding="utf-8")
                 if args.upload:
-                    guess = f", davon {rep['estimated']} mit geschätzter Lage" if rep["estimated"] else ""
-                    note = f"Maschinenlesung {name}, unkorrigiert, neue Zeilen: {rep['lines']}{guess}"
+                    if layout == "keep":
+                        note = f"Maschinenlesung {name}, unkorrigiert, Layout unverändert: Text in {rep['lines']} Zeilen"
+                    else:
+                        guess = f", davon {rep['estimated']} mit geschätzter Lage" if rep["estimated"] else ""
+                        note = f"Maschinenlesung {name}, unkorrigiert, neue Zeilen: {rep['lines']}{guess}"
                     res = tp.post_pagexml(ts, colid, docid, nr, xml, status="IN_PROGRESS", note=note,
                                           parent_ts=newest.get("tsId"), tool_name=f"{TOOL_PREFIX} {name}")
                     done[tag] = (res.get("tsId") if isinstance(res, dict) else None) or "posted"
@@ -216,8 +356,7 @@ def run(args) -> int:
                     row["posted"] = done[tag]
         rows.append(row)
         print(f"  {tag}: {row['action']}"
-              + (f" — {row['lines']} lines (before {row['lines_before']}), cut {row['cut']}, "
-                 f"placed {row['placed']}, estimated {row['estimated']}" if row["action"] == "post" else "")
+              + (_summary(row) if row["action"] == "post" else "")
               + (f" ({row['why']})" if row.get("why") else "")
               + (" — gepostet" if row.get("posted") else ""), flush=True)
     (root / "reading_upload.json").write_text(json.dumps({"upload": bool(args.upload), "doc": docid,

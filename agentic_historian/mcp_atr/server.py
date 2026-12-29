@@ -1648,8 +1648,10 @@ def build_server(provider=None, auth_settings=None):
           lines: ``<run>/<page>/reading/<name>.json`` from the handoff dataset
           replaces the text regions of uncorrected pages of ``doc``, posted as a
           new IN_PROGRESS version. Never on DONE/FINAL, refused when the page
-          changed since it was read. ``pages`` narrows (try a few first); dry run
-          unless ``upload=true``.
+          changed since it was read. A reading with ``"layout": "keep"`` only
+          sets the text of the page's own lines, by line id: for layout a
+          person drew. ``pages`` narrows (try a few first); dry run unless
+          ``upload=true``.
         * ``inventory`` — which page images of Bern_Reformation lie on tei
           (run folders and dataset trees), per document against the page
           count and status the runs recorded. Read-only, asks no Transkribus.
