@@ -201,6 +201,10 @@ Then a few `pages` with `upload=true`, a look at them, and the rest. Pages
 posted once are not posted again. Lines whose place was only estimated carry
 `atr {geometry:estimated;}` in their `custom` attribute.
 
+Where a person drew or corrected the regions and baselines, the reading says
+`"layout": "keep"` and gives each text the id of the line it belongs to. Then only
+the text of these lines changes; the dry run prints `layout kept` for such pages.
+
 ## What stays manual, and why
 
 1. **Switching on a model whose gate did not run.** A second training on the

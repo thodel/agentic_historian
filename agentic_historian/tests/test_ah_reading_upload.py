@@ -142,3 +142,70 @@ def test_over_mcp_the_step_is_a_dry_run_unless_told():
     argv = mt.pipeline_argv("reading-upload", "hertwig-opus", doc="1", pages="3,8")
     assert "--upload" not in argv and argv[argv.index("--pages") + 1] == "3,8"
     assert mt.pipeline_argv("reading-upload", "hertwig-opus", doc="1", upload=True)[-1] == "--upload"
+
+
+# --- layout kept (29.12.2026) -------------------------------------------------
+
+DRAWN = XML.replace('<TextLine id="l1">', '<TextLine id="l1" custom="readingOrder {index:0;} '
+                    'add {offset:0; length:3;} structure {type:heading;}">').replace(
+    '<TextRegion id="r2"><Coords points="1,1 9,1 9,9"/>',
+    '<TextRegion id="r2" custom="structure {type:marginalia;}"><Coords points="1,1 9,1 9,9"/>'
+    '<TextLine id="m1"><Coords points="1,1 9,1 9,9"/><Baseline points="1,8 9,8"/></TextLine>'
+    '<TextLine id="m2"><Coords points="1,9 9,9 9,12"/><Baseline points="1,12 9,12"/>'
+    '<TextEquiv><Unicode>nota</Unicode></TextEquiv></TextLine>')
+
+
+def keep(**over):
+    return {"doc": 1, "page": 3, "base": ru.fingerprint(DRAWN), "layout": "keep",
+            "lines": [{"id": "l1", "text": "Item wir"}, {"id": "m1", "text": "gsagt /"}], **over}
+
+
+def test_a_kept_layout_takes_the_text_and_loses_nothing():
+    out, rep = ru.apply_text(DRAWN, keep())
+    old, new = ET.fromstring(DRAWN.encode()), ET.fromstring(out.encode())
+    for tag in ("Coords", "Baseline"):
+        assert [e.get("points") for e in new.iter(f"{{{NS}}}{tag}")] == [
+            e.get("points") for e in old.iter(f"{{{NS}}}{tag}")]
+    for tag in ("TextRegion", "TextLine", "GraphicRegion"):
+        assert [e.get("id") for e in new.iter(f"{{{NS}}}{tag}")] == [e.get("id") for e in old.iter(f"{{{NS}}}{tag}")]
+    assert dict(ru.line_texts(new, NS)) == {"l1": "Item wir", "m1": "gsagt /", "m2": "nota"}
+    regions = {r.get("id"): r for r in new.iter(f"{{{NS}}}TextRegion")}
+    assert regions["r2"].get("custom") == "structure {type:marginalia;}"
+    assert regions["r2"].findtext(f"{{{NS}}}TextEquiv/{{{NS}}}Unicode") == "gsagt /\nnota"
+    assert new.find(f".//{{{NS}}}ReadingOrder") is not None
+    assert (rep["lines"], rep["lines_before"], rep["untouched"], rep["tags_dropped"]) == (2, 3, 1, 0)
+
+
+def test_text_tags_move_with_their_words():
+    custom = "readingOrder {index:4;} add {offset:8; length:3;} strikethrough {offset:0; length:7;}"
+    out, gone = ru.move_tags(custom, "tilcken uff den", "tilcken vast uff den")
+    assert out == "readingOrder {index:4;} add {offset:13; length:3;} strikethrough {offset:0; length:7;}"
+    assert gone == 0
+    assert ru.move_tags("add {offset:4; length:4;}", "uff den buch", "uff buch") == ("", 1)
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"lines": [{"id": "l9", "text": "x"}]}, "not on the page"),
+    ({"lines": [{"id": "l1", "text": " "}]}, "no text"),
+    ({"lines": [{"id": "l1", "text": "a"}, {"id": "l1", "text": "b"}]}, "twice"),
+    ({"lines": []}, "without lines"),
+    ({"base": "x-y"}, "changed since"),
+])
+def test_a_kept_layout_is_refused_when_the_lines_do_not_fit(over, why):
+    with pytest.raises(ru.ReadingError, match=why):
+        ru.apply_text(DRAWN, keep(**over))
+
+
+def test_a_run_keeps_the_layout_when_the_reading_says_so(world, tmp_path, monkeypatch):
+    go, posts = world
+    go()
+    f = tmp_path / "hertwig/_from_hub/hertwig/doc1_p0003/reading/opus.json"
+
+    def snapshot(repo, local_dir, **kw):
+        f.write_text(json.dumps(reading(layout="keep", lines=[{"id": "l1", "text": "wir"}])))
+        (f.parents[2] / "doc1_p0006/reading/opus.json").write_text(json.dumps(reading(page=6, layout="kepp")))
+        return local_dir
+    monkeypatch.setattr(sys.modules["huggingface_hub"], "snapshot_download", snapshot)
+    rows = go(upload=True, pages="3,6")
+    assert rows[3]["layout"] == "kept" and "Layout unverändert" in posts[0][1]["note"]
+    assert rows[6]["action"] == "refused" and "kepp" in rows[6]["why"] and len(posts) == 1
